@@ -682,6 +682,33 @@ def declared_name(directory: Path) -> str:
     return ""
 
 
+def import_all_from_source() -> str:
+    """Pull the source once, then install or update every distribution it holds."""
+    source = load_source()
+    root, error = ensure_clone(source)
+    if error:
+        return "REFUSED — " + error
+    token = token_for(source)
+    branch = str(source.get("branch") or DEFAULT_BRANCH)
+    code, out = run_git(["pull", "--ff-only", authenticated(str(source.get("url")), token), branch], root)
+    if code != 0 and "up to date" not in out.lower():
+        return git_error("pull", out, token)
+    targets = published(root)
+    if not targets:
+        return f"the source holds no distribution: {root}"
+    lines = []
+    failed = 0
+    for group, profile in targets:
+        out = import_distribution(distribution_dir(root, group, profile), "")
+        lines.append(out.splitlines()[0])
+        if out.startswith("REFUSED"):
+            failed += 1
+    head = f"{len(targets)} distribution(s) from the source"
+    if failed:
+        head += f" · {failed} refused"
+    return "\n".join([head, *[f"  {line}" for line in lines]])
+
+
 def import_from_source(wanted: str, as_name: str) -> str:
     source = load_source()
     root, error = ensure_clone(source)
@@ -713,7 +740,7 @@ USAGE = (
     "  /profiles source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VALUE>] | off]\n"
     "  /profiles export <profile> [--group <g>] [--only a,b] [--without c] [--to <dir> | --push]\n"
     "  /profiles import <dir> [--as <name>]\n"
-    "  /profiles import --pull <profile> [--as <name>]\n"
+    "  /profiles import --pull [<profile>]  [--as <name>]   no name: every profile in the source\n"
     "  /profiles help"
 )
 
@@ -723,7 +750,8 @@ VERB_USAGE = {
     "source": "/profiles source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VAL>] | off]",
     "export": "/profiles export <profile> [--group <g>] [--only a,b] [--without c] "
               "[--to <dir> | --push]",
-    "import": "/profiles import <dir> [--as <name>]  ·  /profiles import --pull <profile>",
+    "import": "/profiles import <dir> [--as <name>]  ·  /profiles import --pull [<profile>] "
+              "(no name: all)",
 }
 
 HELP = (
@@ -988,9 +1016,10 @@ def cmd_import(parts: list[str]) -> str:
     if problem:
         return wrong("import", problem + " — e.g. --as gsd-phase-executor")
     if parts[1] in {"--pull", "pull"}:
-        if len(parts) < 3:
-            return wrong("import", "which profile? /profiles import --pull <profile>")
-        return import_from_source(parts[2], as_name)
+        if len(parts) > 2 and not parts[2].startswith("--"):
+            return import_from_source(parts[2], as_name)
+        # no name means all of them: pull once, then install or update what the source holds
+        return import_all_from_source()
     return import_distribution(Path(parts[1]).expanduser(), as_name)
 
 

@@ -329,5 +329,32 @@ class ProfilesTest(unittest.TestCase):
         self.assertIn("import --pull", said, said)
 
 
+
+    def test_import_pull_with_no_name_brings_everything(self):
+        remote = Path(self.home, "remote.git")
+        seed = Path(self.home, "seed")
+        subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(seed)], check=True)
+        for key, value in (("user.name", "t"), ("user.email", "t@localhost")):
+            subprocess.run(["git", "-C", str(seed), "config", key, value], check=True)
+        for name in ("alpha", "beta"):
+            target = seed / "gsd" / name
+            (target / "memories").mkdir(parents=True)
+            (target / "distribution.yaml").write_text(
+                f"name: {name}\nversion: 0.1.0\ndistribution_owned:\n  - SOUL.md\n")
+            (target / "SOUL.md").write_text(f"# {name}\n")
+            (target / "memories" / "MEMORY.md").write_text(f"# memory {name}\n")
+        subprocess.run(["git", "-C", str(seed), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(seed), "commit", "-qm", "two bundles"], check=True)
+        subprocess.run(["git", "-C", str(seed), "push", "-q", "origin", "HEAD:main"], check=True)
+
+        self._fake_hermes()
+        profiles.handle_command(f"source file://{remote} --branch main")
+        said = profiles.handle_command("import --pull")
+        self.assertIn("2 distribution(s)", said, said)
+        self.assertIn("'alpha' installed", said, said)
+        self.assertIn("'beta' installed", said, said)
+
+
 if __name__ == "__main__":
     unittest.main()
