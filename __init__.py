@@ -151,7 +151,7 @@ def redact(text: str, token: str) -> str:
 def git_error(action: str, output: str, token: str) -> str:
     """What failed, which permission that action needs, and what git said."""
     needs = ("read access (Contents: read) to clone or pull profiles"
-             if action in {"clone", "pull"}
+             if action in {"clone", "pull", "fetch"}
              else "write access (Contents: write) to push profiles")
     said = redact(output.strip(), token).splitlines()
     detail = f"\n  git said: {said[0]}" if said else ""
@@ -709,6 +709,7 @@ USAGE = (
     "  /profiles                            what the source holds, and what differs here\n"
     "  /profiles --local                    just this machine's profiles\n"
     "  /profiles show <profile>             what it carries, part by part\n"
+    "  /profiles check                      is the clone behind the source?\n"
     "  /profiles source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VALUE>] | off]\n"
     "  /profiles export <profile> [--group <g>] [--only a,b] [--without c] [--to <dir> | --push]\n"
     "  /profiles import <dir> [--as <name>]\n"
@@ -718,6 +719,7 @@ USAGE = (
 
 VERB_USAGE = {
     "show": "/profiles show <profile>",
+    "check": "/profiles check          ·  is the clone behind the source?",
     "source": "/profiles source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VAL>] | off]",
     "export": "/profiles export <profile> [--group <g>] [--only a,b] [--without c] "
               "[--to <dir> | --push]",
@@ -779,6 +781,40 @@ def flag_value(parts: list[str], flag: str) -> tuple[str, str]:
     return parts[index + 1], ""
 
 
+def check_source() -> str:
+    """Is the clone behind the source? Reads only: it never installs anything."""
+    source = load_source()
+    if not source.get("url"):
+        return say("no source declared",
+                   "set it: /profiles source https://github.com/<owner>/<repo> [--branch main]")
+    root, error = ensure_clone(source)
+    if error:
+        return "REFUSED — " + error
+    token = token_for(source)
+    branch = str(source.get("branch") or DEFAULT_BRANCH)
+    code, out = run_git(["fetch", "origin", branch], root)
+    if code != 0:
+        return git_error("fetch", out, token)
+    code, behind = run_git(["rev-list", "--count", f"HEAD..origin/{branch}"], root)
+    if code != 0:
+        return f"REFUSED — could not read the distance from origin/{branch}: {redact(behind, token)}"
+    try:
+        distance = int(behind.strip() or "0")
+    except ValueError:
+        distance = 0
+    if distance == 0:
+        return f"up to date — the clone matches origin/{branch}"
+
+    code, changed = run_git(["diff", "--name-only", f"HEAD..origin/{branch}"], root)
+    profiles = sorted({line.split("/")[1] for line in changed.splitlines()
+                       if len(line.split("/")) > 1})
+    lines = [f"behind origin/{branch} by {distance} commit(s)"]
+    if profiles:
+        lines.append(f"  profiles touched: {', '.join(profiles)}")
+    lines.append("  read it: /profiles show <profile>   ·   apply it: /profiles import --pull <profile>")
+    return "\n".join(lines)
+
+
 def listing(local_only: bool = False) -> str:
     mine = local_profiles()
     if local_only:
@@ -815,6 +851,7 @@ def listing(local_only: bool = False) -> str:
     width = max(len(profile) for _, profile, _ in rows)
     body = [f"{group:10s} {profile:{width}s}  {state}" for group, profile, state in rows]
     body.append(f"\n{len(rows)} profile(s) · source {source['url']} · clone {root}")
+    body.append("  is the clone behind? /profiles check")
     return "\n".join(body)
 
 
@@ -967,6 +1004,8 @@ def handle_command(command: str = "", args: Optional[dict] = None, **_: Any) -> 
         return HELP
     if verb in {"--local", "local"}:
         return listing(local_only=True)
+    if verb in {"check", "status"}:
+        return check_source()
     if verb == "show":
         if not rest:
             return wrong("show", "which profile? /profiles show <profile>")

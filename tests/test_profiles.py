@@ -293,5 +293,41 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(sum(1 for call in calls if "profile install" in call), 1, calls)
 
 
+
+    # --- is there anything new in the source?
+
+    def _repo_with_one_commit(self):
+        remote = Path(self.home, "remote.git")
+        seed = Path(self.home, "seed")
+        subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(seed)], check=True)
+        for key, value in (("user.name", "t"), ("user.email", "t@localhost")):
+            subprocess.run(["git", "-C", str(seed), "config", key, value], check=True)
+        (seed / "README.md").write_text("x\n")
+        subprocess.run(["git", "-C", str(seed), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(seed), "commit", "-qm", "start"], check=True)
+        subprocess.run(["git", "-C", str(seed), "push", "-q", "origin", "HEAD:main"], check=True)
+        return remote, seed
+
+    def test_check_says_up_to_date_then_behind(self):
+        remote, seed = self._repo_with_one_commit()
+        profiles.handle_command(f"source file://{remote} --branch main")
+        said = profiles.handle_command("check")
+        self.assertIn("up to date", said, said)
+
+        # something new in the source: one profile gains a file
+        target = seed / "gsd" / "payments"
+        target.mkdir(parents=True)
+        (target / "distribution.yaml").write_text("name: payments\nversion: 0.1.0\n")
+        subprocess.run(["git", "-C", str(seed), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(seed), "commit", "-qm", "add payments"], check=True)
+        subprocess.run(["git", "-C", str(seed), "push", "-q", "origin", "HEAD:main"], check=True)
+
+        said = profiles.handle_command("check")
+        self.assertIn("behind origin/main by 1 commit", said, said)
+        self.assertIn("payments", said, said)
+        self.assertIn("import --pull", said, said)
+
+
 if __name__ == "__main__":
     unittest.main()
