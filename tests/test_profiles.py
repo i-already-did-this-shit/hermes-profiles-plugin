@@ -91,7 +91,7 @@ class ProfilesTest(unittest.TestCase):
 
     def test_export_refuses_a_memory_that_carries_a_credential(self):
         home = self._profile()
-        (home / "memories" / "MEMORY.md").write_text("token: ghp_abcdefghijklmnopqrstuvwx\n")
+        (home / "memories" / "MEMORY.md").write_text("token: ghp_FAKE_FIXTURE_NOT_A_REAL_TOKEN\n")
         said = profiles.handle_command(f"export payments --to {self.home / 'b'}")
         self.assertIn("REFUSED", said)
         self.assertIn("credentials", said)
