@@ -626,15 +626,41 @@ def import_distribution(directory: Path, as_name: str) -> str:
                 f"  make one with: /profiles export <profile> --to <dir>")
 
     name = as_name or declared_name(directory) or directory.name
-    code, out = run_hermes(["profile", "install", str(directory), "--name", name, "-y"])
+    local = profiles_dir() / name
+    # Hermes has three states, not two: a profile installed from a distribution (update works),
+    # a profile that exists but was never one (only install --force can replace it), and nothing.
+    has_manifest = (local / SENTINEL).is_file()
+    exists = local.is_dir() and any(local.iterdir())
+    forced = exists and not has_manifest
+    if has_manifest:
+        command, verb, past = ["profile", "update", name, "-y"], "update", "updated"
+    elif forced:
+        command = ["profile", "install", str(directory), "--name", name, "--force", "-y"]
+        verb, past = "install", "installed"
+    else:
+        command = ["profile", "install", str(directory), "--name", name, "-y"]
+        verb, past = "install", "installed"
+    code, out = run_hermes(command)
     if code != 0:
         first = out.splitlines()[-1] if out else "no output"
-        return (f"REFUSED — `hermes profile install` failed: {first}\n"
-                f"  run it by hand: hermes profile install {directory} --name {name}")
+        return (f"REFUSED — `hermes profile {verb}` failed: {first}\n"
+                f"  run it by hand: hermes {' '.join(command[:3])}")
 
-    local = profiles_dir() / name
     written, backup = copy_memories(directory / MEMORIES, local / MEMORIES)
-    lines = [f"'{name}' installed · {written} memor(y/ies) in place"]
+    lines = [f"'{name}' {past} · {written} memor(y)/ies in place"]
+    if forced:
+        lines.append("  replaced a profile that was not installed from a distribution "
+                     "(it had no distribution.yaml)")
+    # update re-reads the source recorded inside the profile; when that is another checkout, what
+    # landed is not what this directory holds — say so instead of claiming sync.
+    if has_manifest:
+        names = base_entries(directory, directory)
+        added, changed, removed = difference(directory, local, names)
+        if added or changed or removed:
+            lines.append(f"WARNING: the profile follows another source — {len(added)} added, "
+                         f"{len(changed)} changed, {len(removed)} removed versus {directory}")
+            lines.append(f"  make this source the one: hermes profile install {directory} "
+                         f"--name {name} --force")
     if backup:
         lines.append(f"  previous memories kept at {backup.relative_to(local.parent)}")
     missing = [p for p in ("SOUL.md", "config.yaml") if not (local / p).is_file()]

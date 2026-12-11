@@ -60,6 +60,7 @@ class ProfilesTest(unittest.TestCase):
             '  mkdir -p "$HERMES_PROFILES_DIR/$name"\n'
             '  echo "# SOUL" > "$HERMES_PROFILES_DIR/$name/SOUL.md"\n'
             '  echo "model: x" > "$HERMES_PROFILES_DIR/$name/config.yaml"\n'
+            '  printf "name: %s\\nversion: 0.1.0\\n" "$name" > "$HERMES_PROFILES_DIR/$name/distribution.yaml"\n'
             "fi\n"
             "exit 0\n")
         binary.chmod(0o755)
@@ -274,6 +275,22 @@ class ProfilesTest(unittest.TestCase):
             os.environ.pop("HERMES_REAL_HOME", None)
             os.environ.pop("HERMES_HOME", None)
             self.assertEqual(profiles.data_home(), data)
+
+
+
+    def test_an_existing_profile_is_updated_not_installed_again(self):
+        self._profile("payments")
+        out = Path(self.home, "b")
+        profiles.handle_command(f"export payments --to {out}")
+        self._fake_hermes()
+        # first import: install
+        profiles.handle_command(f"import {out / 'payments'} --as copy")
+        # second import: the same profile now exists, so it must be an update
+        said = profiles.handle_command(f"import {out / 'payments'} --as copy")
+        self.assertIn("updated", said)
+        calls = self._calls()
+        self.assertTrue(any("profile update copy" in call for call in calls), calls)
+        self.assertEqual(sum(1 for call in calls if "profile install" in call), 1, calls)
 
 
 if __name__ == "__main__":
