@@ -326,6 +326,15 @@ class ProfilesTest(unittest.TestCase):
         said = profiles.handle_command("check")
         self.assertIn("behind origin/main by 1 commit", said, said)
         self.assertIn("payments", said, said)
+        # a file outside a distribution is not a profile
+        other = seed / "tools"
+        other.mkdir()
+        (other / "script.py").write_text("x\n")
+        subprocess.run(["git", "-C", str(seed), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(seed), "commit", "-qm", "a tool"], check=True)
+        subprocess.run(["git", "-C", str(seed), "push", "-q", "origin", "HEAD:main"], check=True)
+        said = profiles.handle_command("check")
+        self.assertNotIn("script.py", said, said)
         self.assertIn("import --pull", said, said)
 
 

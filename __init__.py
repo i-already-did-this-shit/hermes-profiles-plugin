@@ -847,8 +847,14 @@ def check_source() -> str:
         return f"up to date — the clone matches origin/{branch}"
 
     code, changed = run_git(["diff", "--name-only", f"HEAD..origin/{branch}"], root)
-    profiles = sorted({line.split("/")[1] for line in changed.splitlines()
-                       if len(line.split("/")) > 1})
+    # Only a path that sits in a directory holding a distribution is a profile; `tools/x.py` is
+    # not. The check is made against the source's tree, because a just-added profile is not in the
+    # clone's working tree yet — fetch does not touch it.
+    candidates = {(parts[0], parts[1]) for line in changed.splitlines()
+                  for parts in [line.split("/")] if len(parts) >= 3}
+    profiles = sorted({profile for group, profile in candidates
+                       if run_git(["cat-file", "-e", f"origin/{branch}:{group}/{profile}/{SENTINEL}"],
+                                  root)[0] == 0})
     lines = [f"behind origin/{branch} by {distance} commit(s)"]
     if profiles:
         lines.append(f"  profiles touched: {', '.join(profiles)}")
