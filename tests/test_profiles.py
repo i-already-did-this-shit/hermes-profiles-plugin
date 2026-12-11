@@ -89,6 +89,15 @@ class ProfilesTest(unittest.TestCase):
         self.assertNotIn("memories", manifest)
         self.assertIn("skills", manifest)
 
+    def test_a_fine_grained_token_in_a_memory_is_refused(self):
+        home = self._profile()
+        (home / "memories" / "MEMORY.md").write_text(
+            "gh api -H 'Authorization: Bearer github_pat_11ABCDEFG0abcdefghij_KLMNOPQRSTUV\n")
+        said = profiles.handle_command(f"export payments --to {self.home / 'b'}")
+        self.assertIn("REFUSED", said)
+        self.assertIn("credentials", said)
+        self.assertNotIn("github_pat_", said)
+
     def test_export_refuses_a_memory_that_carries_a_credential(self):
         home = self._profile()
         (home / "memories" / "MEMORY.md").write_text("token: ghp_FAKEFIXTURENOTAREALTOKEN0000\n")

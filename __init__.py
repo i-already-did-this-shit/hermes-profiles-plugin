@@ -289,8 +289,10 @@ def difference(source: Path, target: Path, names: list[str]) -> tuple[list[str],
     return added, changed, removed
 
 
-SECRET = re.compile(r"(sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|"
-                    r"-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+# Fine-grained tokens start with github_pat_, not ghp_ — that prefix is the one a user is most
+# likely to be handed today, and leaving it out made the guard blind exactly where it mattered.
+SECRET = re.compile(r"(github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{16,}"
+                    r"|gh[pousr]_[A-Za-z0-9]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
 
 
 def secrets_in(path: Path) -> list[str]:
