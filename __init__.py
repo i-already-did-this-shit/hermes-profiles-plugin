@@ -46,11 +46,29 @@ def _env(name: str) -> str:
 
 
 def data_home() -> Path:
-    """The Hermes data home: ``$HERMES_REAL_HOME``, else the parent of ``$HERMES_HOME``."""
-    if _env("HERMES_REAL_HOME"):
-        return Path(_env("HERMES_REAL_HOME")).expanduser()
+    """The Hermes data home — the directory that holds ``profiles/``.
+
+    ``$HERMES_HOME`` means different things depending on how Hermes was started: a data home in
+    one layout, a profile inside it in another. Deciding by the parent alone put the answer at
+    ``/opt`` in a container whose ``HERMES_HOME`` is ``/opt/data``. The directory that contains
+    ``profiles/`` is the data home, whichever variable pointed at it.
+    """
+    explicit = _env("HERMES_REAL_HOME")
+    if explicit:
+        return Path(explicit).expanduser()
+    starts = []
     if _env("HERMES_HOME"):
-        return Path(_env("HERMES_HOME")).expanduser().parent
+        starts.append(Path(_env("HERMES_HOME")).expanduser())
+    starts.append(Path.home())
+    for start in starts:
+        for candidate in (start, *start.parents):
+            if (candidate / "profiles").is_dir():
+                return candidate
+    for start in starts:
+        if start.name == "profiles":
+            return start.parent
+        if (start.parent / "profiles").is_dir():
+            return start.parent
     return Path.home() / ".hermes"
 
 

@@ -237,5 +237,35 @@ class ProfilesTest(unittest.TestCase):
         self.assertIn("needs read", said)
 
 
+
+    # --- where the machine keeps things
+
+    def test_hermes_home_may_be_the_data_home_itself(self):
+        """A container sets HERMES_HOME to the data home; a profile's parent is not that."""
+        data = Path(self.home, "data")
+        (data / "profiles" / "p1").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"HERMES_HOME": str(data)}):
+            os.environ.pop("HERMES_REAL_HOME", None)
+            os.environ.pop("HERMES_PROFILES_DIR", None)
+            self.assertEqual(profiles.data_home(), data)
+            self.assertEqual(profiles.profiles_dir(), data / "profiles")
+
+    def test_hermes_home_may_be_a_profile_inside_the_data_home(self):
+        data = Path(self.home, "data")
+        (data / "profiles" / "p1").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"HERMES_HOME": str(data / "profiles" / "p1")}):
+            os.environ.pop("HERMES_REAL_HOME", None)
+            os.environ.pop("HERMES_PROFILES_DIR", None)
+            self.assertEqual(profiles.data_home(), data)
+
+    def test_with_only_home_set_it_still_finds_the_profiles_dir(self):
+        data = Path(self.home, "data")
+        (data / "profiles").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"HOME": str(data)}):
+            os.environ.pop("HERMES_REAL_HOME", None)
+            os.environ.pop("HERMES_HOME", None)
+            self.assertEqual(profiles.data_home(), data)
+
+
 if __name__ == "__main__":
     unittest.main()
