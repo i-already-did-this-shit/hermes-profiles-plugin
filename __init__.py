@@ -367,11 +367,23 @@ def select(names: list[str], only: list[str], without: list[str]) -> list[str]:
 
 
 def published(root: Path) -> list[tuple[str, str]]:
-    """(group, profile) for every distribution in the clone."""
+    """(group, profile) for every distribution in the clone.
+
+    Two shapes are read: a shelf (``<group>/<profile>/``) and a repository that is one profile,
+    with the manifest at its root — a single-profile source should not need an invented group.
+    """
     if not root.is_dir():
         return []
-    return sorted((manifest.parent.parent.name, manifest.parent.name)
-                  for manifest in root.glob(f"*/*/{SENTINEL}"))
+    found = {(manifest.parent.parent.name, manifest.parent.name)
+             for manifest in root.glob(f"*/*/{SENTINEL}")}
+    if (root / SENTINEL).is_file():
+        found.add(("", declared_name(root) or root.name))
+    return sorted(found)
+
+
+def distribution_dir(root: Path, group: str, profile: str) -> Path:
+    """Where that distribution lives inside the clone."""
+    return (root / group / profile) if group else root
 
 
 def group_of(root: Path, name: str) -> Optional[str]:
@@ -635,12 +647,12 @@ def import_from_source(wanted: str, as_name: str) -> str:
     if code != 0 and "up to date" not in out.lower():
         return git_error("pull", out, token)
     group = group_of(root, wanted)
-    if not group:
+    if group is None:
         here = sorted(profile for _, profile in published(root)) or ["(none)"]
         near = difflib.get_close_matches(wanted, [p for _, p in published(root)], n=1)
         hint = f"\n  did you mean '{near[0]}'?" if near else ""
         return f"'{wanted}' is not in the source{hint}\n  profiles there: {', '.join(here)}"
-    return import_distribution(root / group / wanted, as_name)
+    return import_distribution(distribution_dir(root, group, wanted), as_name)
 
 
 # ---------------------------------------------------------------- the command surface
@@ -742,10 +754,11 @@ def listing(local_only: bool = False) -> str:
     for group, profile in published(root):
         home = profiles_dir() / profile
         if not home.is_dir():
-            rows.append((group, profile, "not on this machine"))
+            rows.append((group or "-", profile, "not on this machine"))
             continue
-        names = base_entries(home, root / group / profile)
-        added, changed, removed = difference(home, root / group / profile, names)
+        target = distribution_dir(root, group, profile)
+        names = base_entries(home, target)
+        added, changed, removed = difference(home, target, names)
         state = ("in sync" if not (added or changed or removed)
                  else f"differs ({len(added)}+ {len(changed)}~ {len(removed)}-)")
         rows.append((group, profile, state))
@@ -772,9 +785,10 @@ def show_profile(name: str) -> str:
     if source.get("url"):
         root, error = ensure_clone(source)
         if not error:
-            group = group_of(root, name) or ""
-            if group:
-                target = root / group / name
+            found = group_of(root, name)
+            if found is not None:
+                group = found
+                target = distribution_dir(root, group, name)
                 added, changed, removed = difference(home, target, base_entries(home, target))
                 state = ("in sync" if not (added or changed or removed)
                          else f"differs ({len(added)}+ {len(changed)}~ {len(removed)}-)")
