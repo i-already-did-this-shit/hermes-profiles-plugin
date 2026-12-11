@@ -181,6 +181,19 @@ def ensure_identity(directory: Path) -> None:
             run_git(["config", key, value], directory)
 
 
+def fetch_branch(directory: Path, url: str, branch: str, token: str) -> tuple[int, str]:
+    """Fetch one branch with the credential this source uses, and move origin/<branch> with it.
+
+    `git fetch origin` reads the remote's URL — the clean one — and this plugin disables the
+    credential helper, so a fetch by remote name has no credential at all. The URL carries it,
+    and the tracking ref is moved explicitly because fetching a URL does not.
+    """
+    code, out = run_git(["fetch", authenticated(url, token), branch], directory)
+    if code == 0:
+        run_git(["update-ref", f"refs/remotes/origin/{branch}", "FETCH_HEAD"], directory)
+    return code, out
+
+
 def ensure_clone(source: dict[str, str]) -> tuple[Path, str]:
     """The local clone of the source, cloning it once when needed. (path, error)."""
     url = str(source.get("url") or "").strip()
@@ -559,7 +572,7 @@ def export_profile(name: str, group: str, only: list[str], without: list[str],
     code, out = run_git(["push", authenticated(str(source.get("url")), token), f"HEAD:{branch}"], root)
     if code != 0:
         return git_error("push", out, token)
-    run_git(["fetch", "origin"], root)   # the push went by URL; the tracking ref must follow
+    fetch_branch(root, str(source.get("url")), branch, token)   # the push went by URL
     lines.append(f"  pushed to {source.get('url')} · branch {branch}")
     return "\n".join(lines)
 
@@ -820,7 +833,7 @@ def check_source() -> str:
         return "REFUSED — " + error
     token = token_for(source)
     branch = str(source.get("branch") or DEFAULT_BRANCH)
-    code, out = run_git(["fetch", "origin", branch], root)
+    code, out = fetch_branch(root, str(source.get("url")), branch, token)
     if code != 0:
         return git_error("fetch", out, token)
     code, behind = run_git(["rev-list", "--count", f"HEAD..origin/{branch}"], root)

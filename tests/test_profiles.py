@@ -356,5 +356,25 @@ class ProfilesTest(unittest.TestCase):
         self.assertIn("'beta' installed", said, said)
 
 
+
+    def test_the_check_fetches_with_the_sources_credential(self):
+        calls = []
+
+        def fake_git(args, cwd, timeout=None):
+            calls.append(list(args))
+            if args and args[0] == "rev-list":
+                return (0, "0")
+            return (0, "")
+
+        profiles.handle_command("source https://github.com/o/r --branch main --token sekrit")
+        with mock.patch.object(profiles, "run_git", fake_git), \
+                mock.patch.object(profiles, "ensure_clone", lambda source: (Path(self.home), "")):
+            profiles.handle_command("check")
+        fetch = [c for c in calls if c and c[0] == "fetch"]
+        self.assertTrue(fetch, calls)
+        self.assertIn("x-access-token:sekrit@github.com", fetch[0][1], fetch[0])
+        self.assertTrue(any(c[:2] == ["update-ref", "refs/remotes/origin/main"] for c in calls), calls)
+
+
 if __name__ == "__main__":
     unittest.main()
