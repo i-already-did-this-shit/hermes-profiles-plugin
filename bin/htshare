@@ -1044,7 +1044,12 @@ def cmd_watch(parts: list[str]) -> tuple[str, int]:
         return (f"unmarked: {', '.join(removed)}" if removed
                 else "none of those were marked"), 0
 
-    unknown = [name for name in rest if not (profiles_dir() / name).is_dir()]
+    def real(name: str) -> bool:
+        home = profiles_dir() / name
+        return ((home / "config.yaml").is_file() or (home / "SOUL.md").is_file()
+                or (home / "distribution.yaml").is_file())
+
+    unknown = [name for name in rest if not real(name)]
     if unknown:
         near = difflib.get_close_matches(unknown[0], local_profiles(), n=1)
         hint = f" — did you mean '{near[0]}'?" if near else ""
