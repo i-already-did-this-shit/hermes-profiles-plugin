@@ -22,6 +22,14 @@ sys.modules["hermes_profiles"] = profiles
 spec.loader.exec_module(profiles)
 
 
+def run_stream(command: str) -> tuple[str, int]:
+    """The commands that print as they go: what they said, and their exit code."""
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        text, code = profiles.dispatch(command.split())
+    return buffer.getvalue() + text, code
+
+
 def run(command: str) -> str:
     """The command line, as the tests read it: the text it would print."""
     text, _ = profiles.dispatch(command.split())
@@ -369,7 +377,7 @@ class ProfilesTest(unittest.TestCase):
 
         self._fake_hermes()
         run(f"source file://{remote} --branch main")
-        said = run("import --pull")
+        said, _ = run_stream("import --pull")
         self.assertIn("2 distribution(s)", said, said)
         self.assertIn("'alpha' installed", said, said)
         self.assertIn("'beta' installed", said, said)
@@ -517,6 +525,83 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(marker.read_text(), "edited by hand\n")
         run(f"export payments --to {out} --yes")
         self.assertNotEqual(marker.read_text(), "edited by hand\n")
+
+
+    # --- the view that guides, and the import that measures before it acts
+
+    def _source_with_two(self):
+        """A source holding alpha (mirrored here) and beta (absent here)."""
+        remote = Path(self.home, "remote2.git")
+        seed = Path(self.home, "seed2")
+        subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(seed)], check=True)
+        for key, value in (("user.name", "t"), ("user.email", "t@localhost")):
+            subprocess.run(["git", "-C", str(seed), "config", key, value], check=True)
+        for name in ("alpha", "beta"):
+            target = seed / "gsd" / name
+            target.mkdir(parents=True)
+            (target / "distribution.yaml").write_text(
+                f"name: {name}\nversion: 0.1.0\ndistribution_owned:\n  - SOUL.md\n")
+            (target / "SOUL.md").write_text(f"# {name}\n")
+        subprocess.run(["git", "-C", str(seed), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(seed), "commit", "-qm", "two"], check=True)
+        subprocess.run(["git", "-C", str(seed), "push", "-q", "origin", "HEAD:main"], check=True)
+        run(f"source file://{remote} --branch main")
+        # alpha lives here, byte for byte as the source has it
+        local = profiles.profiles_dir() / "alpha"
+        local.mkdir(parents=True)
+        (local / "distribution.yaml").write_text(
+            "name: alpha\nversion: 0.1.0\ndistribution_owned:\n  - SOUL.md\n")
+        (local / "SOUL.md").write_text("# alpha\n")
+        return remote
+
+    def test_status_names_the_next_command(self):
+        self._source_with_two()
+        text, code = run_stream("status")
+        self.assertEqual(code, 0)
+        self.assertIn("in source", text)
+        self.assertIn("1 in sync", text)
+        self.assertIn("htshare import --pull", text)
+
+    def test_diff_shows_the_files_behind_the_count(self):
+        self._source_with_two()
+        local = profiles.profiles_dir() / "alpha" / "SOUL.md"
+        local.write_text("# alpha, edited here\n")
+        text, code = run_stream("diff alpha")
+        self.assertEqual(code, 0)
+        self.assertIn("changed here (1)", text)
+        self.assertIn("SOUL.md", text)
+
+    def test_import_pull_dry_run_changes_nothing(self):
+        remote = self._source_with_two()
+        before = subprocess.run(["git", "-C", str(remote), "rev-list", "--all", "--count"],
+                                capture_output=True, text=True).stdout.strip()
+        calls = []
+        with mock.patch.object(profiles, "import_distribution",
+                               side_effect=lambda *a: calls.append(a) or "ok"):
+            text, code = run_stream("import --pull --dry-run")
+        self.assertEqual(calls, [])
+        self.assertIn("nothing was done", text)
+        self.assertEqual(code, 0)
+        self.assertTrue(before)
+
+    def test_import_pull_skips_what_is_in_sync(self):
+        self._source_with_two()
+        calls = []
+        with mock.patch.object(profiles, "import_distribution",
+                               side_effect=lambda d, n, *a: calls.append(d.name) or "ok"):
+            text, _ = run_stream("import --pull")
+        self.assertEqual(calls, ["beta"], text)
+        self.assertIn("skipped (in sync)", text)
+
+    def test_plan_marks_what_is_missing_or_changed(self):
+        self._source_with_two()
+        run_stream("status")                      # the clone is made on first use
+        root = profiles.source_dir(profiles.load_source())
+        plan = profiles.plan_for(root, "gsd", "alpha")
+        self.assertEqual(plan["action"], "skip")
+        plan = profiles.plan_for(root, "gsd", "beta")
+        self.assertEqual(plan["action"], "install")
 
 if __name__ == "__main__":
     unittest.main()

@@ -222,6 +222,18 @@ def ensure_clone(source: dict[str, str]) -> tuple[Path, str]:
     return directory, ""
 
 
+def ask(question: str, default: str = "") -> str:
+    """Ask, when there is someone to answer. A pipe gets the default, silently."""
+    if not sys.stdin.isatty():
+        return default
+    try:
+        answer = input(f"  {question} ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return default
+    return answer or default
+
+
 def confirm(question: str, word: str, assume_yes: bool, also: str = "") -> bool:
     """A typed word before a name collides, because a `y` is typed by reflex.
 
@@ -745,50 +757,64 @@ def declared_name(directory: Path) -> str:
     return ""
 
 
-def import_all_from_source(assume_yes: bool = False) -> str:
-    """Pull the source once, then install or update every distribution it holds."""
+def import_all_from_source(assume_yes: bool = False, dry_run: bool = False) -> tuple[str, int]:
+    """Pull the source once, measure every profile, then import only what needs it."""
     source = load_source()
     root, error = ensure_clone(source)
     if error:
-        return "REFUSED — " + error
+        return "REFUSED — " + error, 1
     token = token_for(source)
     branch = str(source.get("branch") or DEFAULT_BRANCH)
-    code, out = run_git(["pull", "--ff-only", authenticated(str(source.get("url")), token), branch], root)
+    code, out = run_git(["pull", "--ff-only", authenticated(str(source.get("url")), token),
+                         branch], root)
     if code != 0 and "up to date" not in out.lower():
-        return git_error("pull", out, token)
+        return git_error("pull", out, token), 1
     targets = published(root)
     if not targets:
-        return f"the source holds no distribution: {root}"
-    lines = []
-    failed = 0
-    for group, profile in targets:
-        out = import_distribution(distribution_dir(root, group, profile), "", assume_yes)
-        lines.append(out.splitlines()[0])
-        if out.startswith("REFUSED"):
-            failed += 1
-    head = f"{len(targets)} distribution(s) from the source"
-    if failed:
-        head += f" · {failed} refused"
-    return "\n".join([head, *[f"  {line}" for line in lines]])
+        return f"the source holds no distribution: {root}", 1
+    rows = [plan_for(root, group, name) for group, name in targets]
+    print(f"  {len(rows)} distribution(s) in the source", flush=True)
+    show_plan(rows, dry_run)
+    if dry_run:
+        return "", 0
+    print()
+    failed = apply_plan(root, rows, assume_yes, "the source")
+    return "", (1 if failed else 0)
 
 
-def import_from_source(wanted: str, as_name: str, assume_yes: bool = False) -> str:
+def import_from_source(wanted: str, as_name: str, assume_yes: bool = False,
+                       dry_run: bool = False) -> tuple[str, int]:
+    """The same, for one name: measure it, then act only if it differs."""
     source = load_source()
     root, error = ensure_clone(source)
     if error:
-        return "REFUSED — " + error
+        return "REFUSED — " + error, 1
     token = token_for(source)
     branch = str(source.get("branch") or DEFAULT_BRANCH)
-    code, out = run_git(["pull", "--ff-only", authenticated(str(source.get("url")), token), branch], root)
+    code, out = run_git(["pull", "--ff-only", authenticated(str(source.get("url")), token),
+                         branch], root)
     if code != 0 and "up to date" not in out.lower():
-        return git_error("pull", out, token)
+        return git_error("pull", out, token), 1
     group = group_of(root, wanted)
     if group is None:
         here = sorted(profile for _, profile in published(root)) or ["(none)"]
         near = difflib.get_close_matches(wanted, [p for _, p in published(root)], n=1)
         hint = f"\n  did you mean '{near[0]}'?" if near else ""
-        return f"'{wanted}' is not in the source{hint}\n  profiles there: {', '.join(here)}"
-    return import_distribution(distribution_dir(root, group, wanted), as_name, assume_yes)
+        return f"'{wanted}' is not in the source{hint}\n  profiles there: {', '.join(here)}", 1
+    row = plan_for(root, group, wanted)
+    print(f"  {group}/{wanted}  {row['where']}", flush=True)
+    if dry_run:
+        print("  nothing was done (--dry-run)")
+        return "", 0
+    if row["action"] == "skip":
+        print("  nothing to do: it is in sync")
+        return "", 0
+    failed = apply_plan(root, [row], assume_yes, wanted)
+    if as_name:
+        # an explicit name is a request to place it there, whatever the source calls it
+        out = import_distribution(distribution_dir(root, group, wanted), as_name, assume_yes)
+        print(f"  {out.splitlines()[0] if out else 'no output'}")
+    return "", (1 if failed else 0)
 
 
 # ---------------------------------------------------------------- the command surface
@@ -827,6 +853,7 @@ HELP = (
     "  htshare export gsd-phase-executor --push           into the declared source\n"
     "  htshare import ~/bundles/gsd-phase-executor        install it here\n"
     "  htshare import --pull gsd-phase-executor           clone/pull, then install\n"
+    "  htshare import --pull --dry-run                     what would change, touching nothing\n"
     "\n"
     "WHERE IT GOES\n"
     "  htshare source <git-url> [--branch main]     where exports go and imports come from\n"
@@ -1269,6 +1296,156 @@ def doctor() -> tuple[str, int]:
     return "", (1 if problems else 0)
 
 
+# ---------------------------------------------------------------- reading the machine
+
+
+def behind(root: Path, source: dict[str, str], token: str) -> int | None:
+    """How many commits the clone is behind its own branch. None when it cannot be measured."""
+    branch = str(source.get("branch") or DEFAULT_BRANCH)
+    code, out = run_git(["rev-list", "--count", f"HEAD..origin/{branch}"], root)
+    if code != 0:
+        return None
+    try:
+        return int(out.strip() or "0")
+    except ValueError:
+        return None
+
+
+def plan_for(root: Path, group: str, name: str) -> dict:
+    """What an import would do with this profile, measured — not guessed from a timestamp."""
+    local = profiles_dir() / name
+    target = distribution_dir(root, group, name)
+    if not local.is_dir():
+        return {"name": name, "group": group, "where": "not here", "action": "install",
+                "added": [], "changed": [], "removed": []}
+    names = base_entries(local, target)
+    added, changed, removed = difference(local, target, names)
+    action = "skip" if not (added or changed or removed) else "update"
+    return {"name": name, "group": group, "where": "in sync" if action == "skip"
+            else f"differs ({len(added)}+ {len(changed)}~ {len(removed)}-)",
+            "action": action, "added": added, "changed": changed, "removed": removed}
+
+
+def status() -> tuple[str, int]:
+    """The view with no argument: what this machine has, and the one command to run next."""
+    source = load_source()
+    mine = local_profiles()
+    print(f"{PRODUCT} — this machine")
+    print()
+    print(f"  profiles   {len(mine)} here · {profiles_dir()}")
+    if not source.get("url"):
+        print("  source     none declared")
+        print()
+        print("  next       htshare source <git-url> [--branch main]")
+        print("             htshare install --source <git-url>     (declares it and imports)")
+        return "", 0
+
+    root, error = ensure_clone(source)
+    if error:
+        print()
+        print("  " + error.replace("\n", "\n  "))
+        print()
+        print("  next       htshare source <git-url>     (re-declare it, or fix the token)")
+        return "", 1
+    token = token_for(source)
+    branch = str(source.get("branch") or DEFAULT_BRANCH)
+    fetch_code, fetch_out = fetch_branch(root, str(source.get("url")), branch, token)
+    distance = behind(root, source, token) if fetch_code == 0 else None
+    if distance is None:
+        print(f"  source     {source['url']} · {branch} · behind: unknown (fetch failed)")
+    else:
+        print(f"  source     {source['url']} · {branch}"
+              + (f" · clone {distance} commit(s) behind" if distance else " · up to date"))
+    if fetch_code != 0:
+        print("  " + git_error("fetch", fetch_out, token).replace("\n", "\n  "))
+
+    rows = [plan_for(root, group, name) for group, name in published(root)]
+    in_sync = [row for row in rows if row["action"] == "skip"]
+    differ = [row for row in rows if row["action"] == "update"]
+    missing = [row for row in rows if row["action"] == "install"]
+    local_only = sorted(set(mine) - {row["name"] for row in rows})
+    print(f"  in source  {len(rows)} profile(s) · {len(in_sync)} in sync · "
+          f"{len(differ)} differ · {len(missing)} not here")
+    if local_only:
+        print(f"  local only {', '.join(local_only)}")
+    print()
+    if differ or missing:
+        print("  next       htshare import --pull --dry-run   what would change")
+        print("             htshare import --pull             apply it")
+    else:
+        print("  next       htshare doctor                    who is out of sync, and why")
+        print("             htshare export <profile> --push    publish a local change")
+    return "", 0
+
+
+def diff_profile(name: str) -> tuple[str, int]:
+    """The files behind a 'differs (N+ N~ N-)' — the number alone leads nowhere."""
+    source = load_source()
+    if not source.get("url"):
+        return "no source declared — a diff needs one to compare against", 2
+    root, error = ensure_clone(source)
+    if error:
+        return error, 1
+    group = group_of(root, name)
+    if group is None:
+        near = difflib.get_close_matches(name, [p for _, p in published(root)], n=1)
+        hint = f" — did you mean '{near[0]}'?" if near else ""
+        return (f"'{name}' is not in the source{hint}\n"
+                f"  htshare export {name} --push   publishes it"), 1
+    row = plan_for(root, group, name)
+    if row["action"] == "skip":
+        return f"{group}/{name}: in sync — nothing differs from the source", 0
+    lines = [f"{group}/{name}: {row['where']}"]
+    for mark, title, paths in (("+", "added here", row["added"]),
+                               ("~", "changed here", row["changed"]),
+                               ("-", "only in the source", row["removed"])):
+        if not paths:
+            continue
+        lines.append(f"  {mark} {title} ({len(paths)}):")
+        lines += [f"      {path}" for path in paths[:40]]
+        if len(paths) > 40:
+            lines.append(f"      … {len(paths) - 40} more")
+    lines.append("  publish: htshare export " + name + " --push")
+    return "\n".join(lines), 0
+
+
+# ---------------------------------------------------------------- import, measured
+
+
+def apply_plan(root: Path, rows: list[dict], assume_yes: bool, what: str) -> int:
+    """Import what the plan says needs it, saying where it is as it goes."""
+    todo = [row for row in rows if row["action"] != "skip"]
+    if not todo:
+        print(f"  nothing to do: {what} is in sync")
+        return 0
+    failed = 0
+    for index, row in enumerate(todo, start=1):
+        verb = "installing" if row["action"] == "install" else "updating"
+        print(f"  [{index}/{len(todo)}] {verb} {row['group']}/{row['name']} …", flush=True)
+        out = import_distribution(distribution_dir(root, row["group"], row["name"]), "",
+                                  assume_yes)
+        first = out.splitlines()[0] if out else "no output"
+        print(f"        {first}")
+        if out.startswith("REFUSED"):
+            failed += 1
+    print()
+    print(f"  {len(todo) - failed} of {len(todo)} done"
+          + (f" · {failed} refused" if failed else "")
+          + (f" · {len(rows) - len(todo)} skipped (in sync)" if len(rows) > len(todo) else ""))
+    return failed
+
+
+def show_plan(rows: list[dict], dry_run: bool) -> None:
+    width = max((len(row["name"]) for row in rows), default=8)
+    for row in rows:
+        mark = {"skip": "=", "update": "~", "install": "+"}[row["action"]]
+        print(f"  {mark} {row['group']:6s} {row['name']:{width}s}  {row['where']}", flush=True)
+    if dry_run:
+        todo = [row for row in rows if row["action"] != "skip"]
+        print()
+        print(f"  {len(todo)} would change · {len(rows) - len(todo)} in sync — nothing was done")
+
+
 # ---------------------------------------------------------------- the wizard
 
 
@@ -1298,6 +1475,11 @@ def install(source_url: str, branch: str, token_env: str, token: str, wanted: st
         lines.append(f"  source       {source_url} · branch {data['branch']}   "
                      f"(stored in {source_path()})")
 
+    if not source_url and not load_source().get("url"):
+        given = ask("git URL of the source (blank to stop):")
+        if given:
+            save_source({"url": given, "branch": branch or DEFAULT_BRANCH})
+            lines.append(f"  source       {given} · branch {branch or DEFAULT_BRANCH}")
     source = load_source()
     if not source.get("url"):
         lines += ["",
@@ -1321,6 +1503,14 @@ def install(source_url: str, branch: str, token_env: str, token: str, wanted: st
     lines.append(f"  source holds {len(targets)} distribution(s)")
 
     names = [name for _, name in targets]
+    if not wanted:
+        already = [name for _, name in targets if (profiles_dir() / name).is_dir()]
+        if already:
+            answer = ask(f"{len(already)} of them are already here — import all, or none?"
+                         " [all/none]", "all")
+            wanted = "none" if answer.lower().startswith("n") else "all"
+        else:
+            wanted = "all"
     if wanted == "none":
         # a machine that already holds its profiles needs the tool, not another import
         names = []
@@ -1369,7 +1559,7 @@ def dispatch(argv: list[str]) -> tuple[str, int]:
     """(text, exit code). Printing is the caller's business, so the same path serves tests."""
     parts = list(argv)
     if not parts:
-        return listing(), 0
+        return status()
     verb, rest = parts[0], parts[1:]
 
     if verb in {"help", "-h", "--help", "?"}:
@@ -1383,22 +1573,37 @@ def dispatch(argv: list[str]) -> tuple[str, int]:
 
     if verb in {"install", "setup"}:
         return install(flag("--source"), flag("--branch"), flag("--token-env"), flag("--token"),
-                       flag("--profiles") or "all", "--no-tool" not in parts, "--yes" in parts)
+                       flag("--profiles"), "--no-tool" not in parts, "--yes" in parts)
     if verb in {"update", "upgrade"}:
         return update_tool()
     if verb in {"local", "--local"}:
         return listing(local_only=True), 0
-    if verb in {"check", "status"}:
+    if verb == "check":
         text = check_source()
         return text, (1 if text.startswith("REFUSED") else 0)
+    if verb == "status":
+        return status()
+    if verb in {"diff", "difference"}:
+        if not rest:
+            return "which profile? htshare diff <profile>", 2
+        return diff_profile(rest[0])
     if verb == "show":
         if not rest:
             return wrong("show", "which profile? htshare show <profile>"), 2
         return show_profile(rest[0]), 0
     if verb == "source":
         return cmd_source(parts), 0
-    if verb in {"export", "import"}:
-        text = cmd_export(parts) if verb == "export" else cmd_import(parts)
+    if verb == "export":
+        text = cmd_export(parts)
+        return text, (1 if text.startswith("REFUSED") else 0)
+    if verb == "import":
+        if len(rest) >= 1 and rest[0] in {"--pull", "pull"}:
+            assume = "--yes" in parts
+            dry = "--dry-run" in parts
+            if len(rest) > 1 and not rest[1].startswith("--"):
+                return import_from_source(rest[1], flag("--as"), assume, dry)
+            return import_all_from_source(assume, dry)
+        text = cmd_import(parts)
         return text, (1 if text.startswith("REFUSED") else 0)
 
     close = difflib.get_close_matches(
