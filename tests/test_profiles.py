@@ -621,7 +621,7 @@ class ProfilesTest(unittest.TestCase):
         self.assertIn("alpha", data["profiles"])
         self.assertTrue(data["profiles"]["alpha"]["baseline"])
         text, code = run_stream("watch check")
-        self.assertIn("unchanged", text)
+        self.assertIn("in sync", text)
         self.assertEqual(code, 0)
 
     def test_a_local_edit_is_named_and_export_is_suggested(self):
@@ -630,7 +630,7 @@ class ProfilesTest(unittest.TestCase):
         run_stream("watch alpha")
         (profiles.profiles_dir() / "alpha" / "SOUL.md").write_text("# alpha, edited\n")
         text, code = run_stream("watch check")
-        self.assertIn("local changed (0+ 1~ 0-)", text)
+        self.assertIn("differs (0+ 1~ 0-) — you changed it here", text)
         self.assertIn("htshare export alpha --push", text)
         self.assertEqual(code, 1)
 
@@ -641,9 +641,9 @@ class ProfilesTest(unittest.TestCase):
         root = profiles.source_dir(profiles.load_source())
         (root / "gsd" / "alpha" / "SOUL.md").write_text("# alpha, changed upstream\n")
         text, _ = run_stream("watch check")
-        self.assertIn("the source moved", text)
+        self.assertIn("the source changed", text)
         self.assertIn("htshare import --pull alpha", text)
-        self.assertNotIn("export alpha --push", text)
+        self.assertIn("or export to overwrite", text)
 
     def test_when_both_moved_it_refuses_to_choose(self):
         self._source_with_two()
@@ -653,8 +653,8 @@ class ProfilesTest(unittest.TestCase):
         root = profiles.source_dir(profiles.load_source())
         (root / "gsd" / "alpha" / "SOUL.md").write_text("# theirs\n")
         text, _ = run_stream("watch check")
-        self.assertIn("before choosing", text)
-        self.assertIn("htshare diff alpha", text)
+        self.assertIn("both sides changed", text)
+        self.assertIn("htshare diff alpha, then choose", text)
 
     def test_a_reconciled_profile_goes_back_to_unchanged(self):
         self._source_with_two()
@@ -668,7 +668,7 @@ class ProfilesTest(unittest.TestCase):
         profiles.set_baseline(data, "alpha")
         profiles.save_watch(data)
         text, _ = run_stream("watch check")
-        self.assertIn("unchanged", text)
+        self.assertIn("in sync", text)
 
     def test_unmarking_keeps_the_switch_on(self):
         self._source_with_two()
@@ -676,6 +676,22 @@ class ProfilesTest(unittest.TestCase):
         text, _ = run_stream("watch --none alpha")
         self.assertIn("unmarked: alpha", text)
         self.assertTrue(profiles.load_watch()["enabled"])
+
+
+    def test_watch_does_not_work_without_a_source(self):
+        self._profile()
+        text, code = run_stream("watch payments")
+        self.assertIn("watch needs a declared source", text)
+        self.assertEqual(code, 2)
+        self.assertFalse(profiles.load_watch()["enabled"])
+        self.assertEqual(profiles.load_watch()["profiles"], {})
+        text, code = run_stream("watch on")
+        self.assertIn("watch needs a declared source", text)
+        self.assertEqual(code, 2)
+
+    def test_watch_check_without_a_source_says_it_cannot_run(self):
+        text, code = run_stream("watch check")
+        self.assertIn("watch is off", text)
 
 if __name__ == "__main__":
     unittest.main()
