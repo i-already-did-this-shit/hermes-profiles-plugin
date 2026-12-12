@@ -1271,7 +1271,10 @@ def install(source_url: str, branch: str, token_env: str, token: str, wanted: st
     lines.append(f"  source holds {len(targets)} distribution(s)")
 
     names = [name for _, name in targets]
-    if wanted and wanted != "all":
+    if wanted == "none":
+        # a machine that already holds its profiles needs the tool, not another import
+        names = []
+    elif wanted and wanted != "all":
         asked = [part.strip() for part in wanted.split(",") if part.strip()]
         unknown = [part for part in asked if part not in names]
         if unknown:
@@ -1302,7 +1305,8 @@ def install(source_url: str, branch: str, token_env: str, token: str, wanted: st
 
     lines.append("")
     lines.append(f"  {len(names) - failed} of {len(names)} imported"
-                 + (f" · {failed} refused" if failed else ""))
+                 + (f" · {failed} refused" if failed else "")
+                 + ("  (--profiles none: nothing was imported)" if wanted == "none" else ""))
     lines.append("  verify: htshare doctor")
     return "\n".join(lines), (1 if failed else 0)
 

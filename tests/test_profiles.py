@@ -438,6 +438,19 @@ class ProfilesTest(unittest.TestCase):
             profiles.install(str(repo), "", "", "", "nope", False)
         self.assertEqual(calls, [])
 
+    def test_install_can_skip_the_import_entirely(self):
+        repo = self._repo_with_one_distribution()
+        calls = []
+        with mock.patch.object(profiles, "hermes_binary", return_value="/usr/bin/hermes"), \
+             mock.patch.object(profiles, "import_distribution",
+                               side_effect=lambda d, n: calls.append(d) or "ok"), \
+             mock.patch.object(profiles, "self_install", return_value=(True, "x")), \
+             mock.patch.object(profiles, "tool_checkout", return_value=self.home / "tool"):
+            text, code = profiles.install(str(repo), "", "", "", "none", True)
+        self.assertEqual(calls, [])
+        self.assertEqual(code, 0)
+        self.assertIn("nothing was imported", text)
+
     def test_install_lists_what_the_source_holds_when_the_name_is_wrong(self):
         repo = self._repo_with_one_distribution()
         with mock.patch.object(profiles, "hermes_binary", return_value="/usr/bin/hermes"):
