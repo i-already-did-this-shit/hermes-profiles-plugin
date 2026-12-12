@@ -1,7 +1,0 @@
-name: hermes-profiles
-version: 0.1.0
-description: "Move Hermes profiles between machines through a source you declare: export a profile as a distribution, push it to a git repository, and import it elsewhere — memories included, which Hermes' own installer refuses to touch."
-author: "local"
-kind: standalone
-provided_commands:
-  - profiles

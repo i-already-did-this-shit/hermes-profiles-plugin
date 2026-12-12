@@ -1,6 +1,8 @@
 """The /profiles command, tested without Hermes: the distributions, the source and the auth."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -12,10 +14,18 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("hermes_profiles", ROOT / "__init__.py")
+from importlib.machinery import SourceFileLoader
+spec = importlib.util.spec_from_loader(
+    "hermes_profiles", SourceFileLoader("hermes_profiles", str(ROOT / "bin" / "hermes-profiles")))
 profiles = importlib.util.module_from_spec(spec)
 sys.modules["hermes_profiles"] = profiles
 spec.loader.exec_module(profiles)
+
+
+def run(command: str) -> str:
+    """The command line, as the tests read it: the text it would print."""
+    text, _ = profiles.dispatch(command.split())
+    return text
 
 
 class ProfilesTest(unittest.TestCase):
@@ -76,7 +86,7 @@ class ProfilesTest(unittest.TestCase):
     def test_export_writes_a_distribution_hermes_can_read(self):
         self._profile()
         out = Path(self.home, "bundles")
-        said = profiles.handle_command(f"export payments --to {out}")
+        said = run(f"export payments --to {out}")
         self.assertIn("exported", said.lower() if "exported" in said.lower() else said)
         target = out / "payments"
         self.assertTrue((target / "distribution.yaml").is_file())
@@ -94,7 +104,7 @@ class ProfilesTest(unittest.TestCase):
         home = self._profile()
         (home / "memories" / "MEMORY.md").write_text(
             "gh api -H 'Authorization: Bearer github_pat_11ABCDEFG0abcdefghij_KLMNOPQRSTUV\n")
-        said = profiles.handle_command(f"export payments --to {self.home / 'b'}")
+        said = run(f"export payments --to {self.home / 'b'}")
         self.assertIn("REFUSED", said)
         self.assertIn("credentials", said)
         self.assertNotIn("github_pat_", said)
@@ -102,17 +112,17 @@ class ProfilesTest(unittest.TestCase):
     def test_export_refuses_a_memory_that_carries_a_credential(self):
         home = self._profile()
         (home / "memories" / "MEMORY.md").write_text("token: ghp_FAKEFIXTURENOTAREALTOKEN0000\n")
-        said = profiles.handle_command(f"export payments --to {self.home / 'b'}")
+        said = run(f"export payments --to {self.home / 'b'}")
         self.assertIn("REFUSED", said)
         self.assertIn("credentials", said)
 
     def test_only_and_without_choose_what_leaves(self):
         self._profile()
         out = Path(self.home, "b")
-        profiles.handle_command(f"export payments --to {out} --only memories")
+        run(f"export payments --to {out} --only memories")
         self.assertTrue((out / "payments" / "memories").is_dir())
         self.assertFalse((out / "payments" / "skills").exists())
-        profiles.handle_command(f"export payments --to {out} --without skills")
+        run(f"export payments --to {out} --without skills")
         self.assertFalse((out / "payments" / "skills").exists())
         manifest = (out / "payments" / "distribution.yaml").read_text()
         self.assertNotIn("skills", manifest)
@@ -120,23 +130,23 @@ class ProfilesTest(unittest.TestCase):
     def test_an_exclusion_survives_a_plain_export(self):
         self._profile()
         out = Path(self.home, "b")
-        profiles.handle_command(f"export payments --to {out} --without skills")
+        run(f"export payments --to {out} --without skills")
         self.assertFalse((out / "payments" / "skills").exists())
-        profiles.handle_command(f"export payments --to {out}")
+        run(f"export payments --to {out}")
         self.assertFalse((out / "payments" / "skills").exists(),
                          "the manifest is the contract: a plain run must not bring it back")
-        profiles.handle_command(f"export payments --to {out} --only skills")
+        run(f"export payments --to {out} --only skills")
         self.assertTrue((out / "payments" / "skills").is_dir())
 
     def test_export_without_a_destination_names_the_way_out(self):
         self._profile()
-        said = profiles.handle_command("export payments")
+        said = run("export payments")
         self.assertIn("--to", said)
         self.assertIn("--push", said)
 
     def test_a_mistyped_profile_is_answered_with_the_closest_name(self):
         self._profile()
-        said = profiles.handle_command(f"export payment --to {self.home / 'b'}")
+        said = run(f"export payment --to {self.home / 'b'}")
         self.assertIn("did you mean 'payments'?", said)
 
     # --- import
@@ -144,9 +154,9 @@ class ProfilesTest(unittest.TestCase):
     def test_import_installs_and_places_the_memories(self):
         self._profile("payments")
         out = Path(self.home, "b")
-        profiles.handle_command(f"export payments --to {out}")
+        run(f"export payments --to {out}")
         self._fake_hermes()
-        said = profiles.handle_command(f"import {out / 'payments'} --as copy")
+        said = run(f"import {out / 'payments'} --as copy")
         self.assertIn("installed", said)
         self.assertIn("1 memor", said)
         self.assertTrue((Path(self.home, "profiles", "copy", "memories", "MEMORY.md")).is_file())
@@ -157,31 +167,31 @@ class ProfilesTest(unittest.TestCase):
     def test_import_keeps_what_was_there_before(self):
         self._profile("payments")
         out = Path(self.home, "b")
-        profiles.handle_command(f"export payments --to {out}")
+        run(f"export payments --to {out}")
         self._fake_hermes()
-        profiles.handle_command(f"import {out / 'payments'} --as copy")
-        said = profiles.handle_command(f"import {out / 'payments'} --as copy")
+        run(f"import {out / 'payments'} --as copy")
+        said = run(f"import {out / 'payments'} --as copy")
         self.assertIn("previous memories kept at", said)
         backups = list(Path(self.home, "profiles", "copy", "backups").glob("memories-*"))
         self.assertEqual(len(backups), 1)
 
     def test_import_refuses_something_that_is_not_a_distribution(self):
-        said = profiles.handle_command(f"import {self.home}")
+        said = run(f"import {self.home}")
         self.assertIn("REFUSED", said)
         self.assertIn("distribution.yaml", said)
 
     # --- the source and the token
 
     def test_source_is_declared_read_and_cleared(self):
-        self.assertIn("no source declared", profiles.handle_command("source"))
-        profiles.handle_command("source https://github.com/o/r --branch main")
-        said = profiles.handle_command("source")
+        self.assertIn("no source declared", run("source"))
+        run("source https://github.com/o/r --branch main")
+        said = run("source")
         self.assertIn("https://github.com/o/r", said)
-        profiles.handle_command("source off")
-        self.assertIn("no source declared", profiles.handle_command("source"))
+        run("source off")
+        self.assertIn("no source declared", run("source"))
 
     def test_source_refuses_something_that_is_not_a_url(self):
-        self.assertIn("does not look like a git URL", profiles.handle_command("source ./local"))
+        self.assertIn("does not look like a git URL", run("source ./local"))
 
     def test_a_flag_without_a_value_is_named(self):
         for command, expected in (
@@ -191,7 +201,7 @@ class ProfilesTest(unittest.TestCase):
             ("source https://github.com/o/r --token-env", "--token-env needs a value"),
             ("import x --as", "--as needs a value"),
         ):
-            said = profiles.handle_command(command)
+            said = run(command)
             self.assertIn(expected, said, command)
             self.assertIn("usage:", said, command)
 
@@ -199,17 +209,17 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(profiles.authenticated("https://github.com/o/r.git", "abc"),
                          "https://x-access-token:abc@github.com/o/r.git")
         self.assertEqual(profiles.authenticated("file:///tmp/r.git", "abc"), "file:///tmp/r.git")
-        profiles.handle_command("source https://github.com/o/r --token tok-xyz")
-        said = profiles.handle_command("source")
+        run("source https://github.com/o/r --token tok-xyz")
+        said = run("source")
         self.assertNotIn("tok-xyz", said)
         self.assertIn("0600", said)
         self.assertEqual(profiles.token_for(profiles.load_source()), "tok-xyz")
 
     def test_a_named_token_wins_and_is_not_printed(self):
-        profiles.handle_command("source https://github.com/o/r --token stored --token-env T")
+        run("source https://github.com/o/r --token stored --token-env T")
         with mock.patch.dict(os.environ, {"T": "fromenv"}):
             self.assertEqual(profiles.token_for(profiles.load_source()), "fromenv")
-            said = profiles.handle_command("source")
+            said = run("source")
             self.assertNotIn("fromenv", said)
             self.assertIn("(set)", said)
 
@@ -222,7 +232,7 @@ class ProfilesTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PATH": str(binary) + os.pathsep + os.environ.get("PATH", "")}):
             self.assertEqual(profiles.gh_token(), "tok-from-gh")
             self.assertEqual(profiles.token_for({}), "tok-from-gh")
-        profiles.handle_command("source https://github.com/o/r --token stored")
+        run("source https://github.com/o/r --token stored")
         with mock.patch.dict(os.environ, {"PATH": str(binary) + os.pathsep + os.environ.get("PATH", "")}):
             self.assertEqual(profiles.token_for(profiles.load_source()), "stored")
 
@@ -237,13 +247,13 @@ class ProfilesTest(unittest.TestCase):
     def test_local_listing_shows_this_machine(self):
         self._profile("payments")
         self._profile("billing")
-        said = profiles.handle_command("--local")
+        said = run("--local")
         self.assertIn("payments", said)
         self.assertIn("billing", said)
 
     def test_help_documents_the_shape(self):
-        said = profiles.handle_command("help")
-        self.assertIn("/profiles export", said)
+        said = run("help")
+        self.assertIn("hermes-profiles export", said)
         self.assertIn("needs read", said)
 
 
@@ -281,12 +291,12 @@ class ProfilesTest(unittest.TestCase):
     def test_an_existing_profile_is_updated_not_installed_again(self):
         self._profile("payments")
         out = Path(self.home, "b")
-        profiles.handle_command(f"export payments --to {out}")
+        run(f"export payments --to {out}")
         self._fake_hermes()
         # first import: install
-        profiles.handle_command(f"import {out / 'payments'} --as copy")
+        run(f"import {out / 'payments'} --as copy")
         # second import: the same profile now exists, so it must be an update
-        said = profiles.handle_command(f"import {out / 'payments'} --as copy")
+        said = run(f"import {out / 'payments'} --as copy")
         self.assertIn("updated", said)
         calls = self._calls()
         self.assertTrue(any("profile update copy" in call for call in calls), calls)
@@ -311,8 +321,8 @@ class ProfilesTest(unittest.TestCase):
 
     def test_check_says_up_to_date_then_behind(self):
         remote, seed = self._repo_with_one_commit()
-        profiles.handle_command(f"source file://{remote} --branch main")
-        said = profiles.handle_command("check")
+        run(f"source file://{remote} --branch main")
+        said = run("check")
         self.assertIn("up to date", said, said)
 
         # something new in the source: one profile gains a file
@@ -323,7 +333,7 @@ class ProfilesTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(seed), "commit", "-qm", "add payments"], check=True)
         subprocess.run(["git", "-C", str(seed), "push", "-q", "origin", "HEAD:main"], check=True)
 
-        said = profiles.handle_command("check")
+        said = run("check")
         self.assertIn("behind origin/main by 1 commit", said, said)
         self.assertIn("payments", said, said)
         # a file outside a distribution is not a profile
@@ -333,7 +343,7 @@ class ProfilesTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(seed), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(seed), "commit", "-qm", "a tool"], check=True)
         subprocess.run(["git", "-C", str(seed), "push", "-q", "origin", "HEAD:main"], check=True)
-        said = profiles.handle_command("check")
+        said = run("check")
         self.assertNotIn("script.py", said, said)
         self.assertIn("import --pull", said, said)
 
@@ -358,8 +368,8 @@ class ProfilesTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(seed), "push", "-q", "origin", "HEAD:main"], check=True)
 
         self._fake_hermes()
-        profiles.handle_command(f"source file://{remote} --branch main")
-        said = profiles.handle_command("import --pull")
+        run(f"source file://{remote} --branch main")
+        said = run("import --pull")
         self.assertIn("2 distribution(s)", said, said)
         self.assertIn("'alpha' installed", said, said)
         self.assertIn("'beta' installed", said, said)
@@ -375,15 +385,94 @@ class ProfilesTest(unittest.TestCase):
                 return (0, "0")
             return (0, "")
 
-        profiles.handle_command("source https://github.com/o/r --branch main --token sekrit")
+        run("source https://github.com/o/r --branch main --token sekrit")
         with mock.patch.object(profiles, "run_git", fake_git), \
                 mock.patch.object(profiles, "ensure_clone", lambda source: (Path(self.home), "")):
-            profiles.handle_command("check")
+            run("check")
         fetch = [c for c in calls if c and c[0] == "fetch"]
         self.assertTrue(fetch, calls)
         self.assertIn("x-access-token:sekrit@github.com", fetch[0][1], fetch[0])
         self.assertTrue(any(c[:2] == ["update-ref", "refs/remotes/origin/main"] for c in calls), calls)
 
+
+
+    # --- the wizard and the doctor
+
+    def _repo_with_one_distribution(self):
+        repo = self.home / "tooling-repo"
+        dist = repo / "gsd" / "p1"
+        dist.mkdir(parents=True)
+        (dist / "distribution.yaml").write_text("name: p1\nversion: 0.1.0\ndistribution_owned:\n"
+                                                "  - SOUL.md\n  - config.yaml\n")
+        (dist / "SOUL.md").write_text("soul\n")
+        (dist / "config.yaml").write_text("model: x\n")
+        (dist / "memories").mkdir()
+        (dist / "memories" / "MEMORY.md").write_text("m\n")
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=X", "-c", "user.email=x@localhost",
+                        "commit", "-qm", "d"], check=True)
+        return repo
+
+    def test_install_refuses_without_hermes(self):
+        with mock.patch.object(profiles, "hermes_binary", return_value=""):
+            said = run("install --source /tmp/x")
+        self.assertIn("hermes was not found", said)
+
+    def test_install_declares_the_source_and_imports(self):
+        repo = self._repo_with_one_distribution()
+        calls = []
+        with mock.patch.object(profiles, "hermes_binary", return_value="/usr/bin/hermes"), \
+             mock.patch.object(profiles, "import_distribution",
+                               side_effect=lambda d, n: calls.append(d) or "p1 installed"):
+            profiles.install(str(repo), "", "", "", "all", False)
+        self.assertEqual([d.name for d in calls], ["p1"])
+        self.assertEqual(profiles.load_source()["url"], str(repo))
+
+    def test_install_filters_the_named_profile(self):
+        repo = self._repo_with_one_distribution()
+        calls = []
+        with mock.patch.object(profiles, "hermes_binary", return_value="/usr/bin/hermes"), \
+             mock.patch.object(profiles, "import_distribution",
+                               side_effect=lambda d, n: calls.append(d) or "ok"):
+            profiles.install(str(repo), "", "", "", "nope", False)
+        self.assertEqual(calls, [])
+
+    def test_install_lists_what_the_source_holds_when_the_name_is_wrong(self):
+        repo = self._repo_with_one_distribution()
+        with mock.patch.object(profiles, "hermes_binary", return_value="/usr/bin/hermes"):
+            _, code = profiles.install(str(repo), "", "", "", "nope", False)
+        self.assertEqual(code, 2)
+
+    def _doctor(self) -> tuple[str, int]:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            text, code = profiles.dispatch(["doctor"])
+        return buffer.getvalue() + text, code
+
+    def test_doctor_reports_a_profile_missing_from_this_machine(self):
+        repo = self._repo_with_one_distribution()
+        profiles.save_source({"url": str(repo), "branch": "main"})
+        text, _ = self._doctor()
+        self.assertIn("not on this machine", text)
+
+    def test_doctor_flags_a_profile_without_soul(self):
+        repo = self._repo_with_one_distribution()
+        profiles.save_source({"url": str(repo), "branch": "main"})
+        home = profiles.profiles_dir() / "p1"
+        home.mkdir(parents=True)
+        (home / "distribution.yaml").write_text("name: p1\n")
+        (home / "config.yaml").write_text("model: x\n")
+        text, code = self._doctor()
+        self.assertIn("missing SOUL.md", text)
+        self.assertEqual(code, 1)
+
+    def test_the_tool_installs_itself_where_commands_live(self):
+        target = self.home / "bins"
+        ok, detail = profiles.self_install(target)
+        self.assertTrue(ok, detail)
+        self.assertTrue((target / "hermes-profiles").is_file())
+        self.assertTrue(os.access(target / "hermes-profiles", os.X_OK))
 
 if __name__ == "__main__":
     unittest.main()

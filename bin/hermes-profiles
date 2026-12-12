@@ -1,14 +1,18 @@
+#!/usr/bin/env python3
 """hermes-profiles: move Hermes profiles between machines through a source you declare.
 
-A profile is exported as a distribution — the shape Hermes' own installer reads: `distribution.yaml`
+A profile travels as a distribution — the shape Hermes' own installer reads: `distribution.yaml`
 at the root, then `SOUL.md`, `config.yaml`, `skills/`, `cron/jobs.json`, `hooks/`, `agents/` — plus
-`memories/`, which the installer refuses to touch and this plugin puts in place after it runs.
+`memories/`, which the installer refuses to touch and this tool places after it runs.
 
-    /profiles                        what the source holds, and what differs here
-    /profiles source <git-url>       where profiles come from and go to
-    /profiles export <profile>       write it to a directory, or --push it to the source
-    /profiles import <dir>           install it here, memories included
-    /profiles import --pull <name>   pull the source, then install that profile
+    hermes-profiles                      what the source holds, and what differs here
+    hermes-profiles source <git-url>     where profiles come from and go to
+    hermes-profiles export <profile>     write it to a directory, or --push it to the source
+    hermes-profiles import <dir>         install it here, memories included
+    hermes-profiles import --pull <name> pull the source, then install that profile
+    hermes-profiles install              first run: find Hermes, declare the source, import
+    hermes-profiles doctor               what each profile has, and what is broken
+    hermes-profiles update               move this tool forward
 
 The token is the caller's: a named environment variable, a stored one, or a signed-in `gh`.
 """
@@ -144,7 +148,7 @@ def authenticated(url: str, token: str) -> str:
 
 
 def redact(text: str, token: str) -> str:
-    """Nothing this plugin prints may carry the token back out."""
+    """Nothing this tool prints may carry the token back out."""
     return text.replace(token, "***") if token else text
 
 
@@ -153,8 +157,9 @@ def git_error(action: str, output: str, token: str) -> str:
     needs = ("read access (Contents: read) to clone or pull profiles"
              if action in {"clone", "pull", "fetch"}
              else "write access (Contents: write) to push profiles")
-    said = redact(output.strip(), token).splitlines()
-    detail = f"\n  git said: {said[0]}" if said else ""
+    said = [line for line in redact(output.strip(), token).splitlines()
+            if line.strip() and not line.startswith("Cloning into")]
+    detail = f"\n  git said: {said[-1]}" if said else ""
     hint = ("\n  what supplies the token: --token-env <NAME>, --token <VALUE>, a signed-in "
             "`gh auth login`, or this machine's git credential — an import needs read, "
             "an export needs write")
@@ -162,7 +167,7 @@ def git_error(action: str, output: str, token: str) -> str:
 
 
 def run_git(args: list[str], cwd: Path, timeout: int = GIT_TIMEOUT) -> tuple[int, str]:
-    """Run git and hand back what it said. The plugin never keeps a credential itself."""
+    """Run git and hand back what it said. This tool never keeps a credential itself."""
     try:
         done = subprocess.run(["git", "-c", "credential.helper=", *args], cwd=str(cwd),
                               capture_output=True, text=True, timeout=timeout,
@@ -199,8 +204,8 @@ def ensure_clone(source: dict[str, str]) -> tuple[Path, str]:
     url = str(source.get("url") or "").strip()
     if not url:
         return Path("."), ("no source declared\n"
-                           "  declare one: /profiles source <git-url>\n"
-                           "  or export to a directory: /profiles export <profile> --to <dir>")
+                           "  declare one: hermes-profiles source <git-url>\n"
+                           "  or export to a directory: hermes-profiles export <profile> --to <dir>")
     directory = source_dir(source)
     branch = str(source.get("branch") or DEFAULT_BRANCH).strip() or DEFAULT_BRANCH
     if (directory / ".git").is_dir():
@@ -442,22 +447,22 @@ def export_profile(name: str, group: str, only: list[str], without: list[str],
     if not home.is_dir():
         near = difflib.get_close_matches(name, local_profiles(), n=3)
         hints = [f"did you mean '{near[0]}'?"] if near else []
-        hints.append("see what this machine has: /profiles --local")
+        hints.append("see what this machine has: hermes-profiles --local")
         return say(f"no profile called '{name}' in {profiles_dir()}", *hints)
 
     if push:
         source = load_source()
         if not source.get("url"):
             return say("no source declared",
-                       "declare one: /profiles source <git-url> [--branch main]",
-                       f"or export to a directory: /profiles export {name} --to <dir>")
+                       "declare one: hermes-profiles source <git-url> [--branch main]",
+                       f"or export to a directory: hermes-profiles export {name} --to <dir>")
         root, error = ensure_clone(source)
         if error:
             return "REFUSED — " + error
     else:
         if not to:
             return wrong("export", "where? give --to <dir>, or declare a source with "
-                                   "/profiles source <url> and use --push")
+                                   "hermes-profiles source <url> and use --push")
         root = Path(to).expanduser()
 
     if push:
@@ -466,7 +471,7 @@ def export_profile(name: str, group: str, only: list[str], without: list[str],
             known = sorted({g for g, _ in published(root)})
             return say(f"'{name}' is not in the source yet, so it needs a group",
                        f"groups there: {', '.join(known) if known else '(none yet)'}",
-                       f"publish it: /profiles export {name} --group {known[0] if known else 'gsd'}")
+                       f"publish it: hermes-profiles export {name} --group {known[0] if known else 'gsd'}")
         target = root / group / name
     else:
         # a directory export is just this profile, unless the caller asked for a group
@@ -490,7 +495,7 @@ def export_profile(name: str, group: str, only: list[str], without: list[str],
     if not names:
         return say(f"nothing of '{name}' matches what you asked to export",
                    f"it holds: {', '.join(owned_now)}",
-                   f"try: /profiles export {name} --only {owned_now[0]}")
+                   f"try: hermes-profiles export {name} --only {owned_now[0]}")
 
     leaked = secrets_in(home / MEMORIES) if MEMORIES in names else []
     if leaked:
@@ -553,7 +558,7 @@ def export_profile(name: str, group: str, only: list[str], without: list[str],
                          f"manifest too, so an update will not bring it back")
     if not push:
         lines.append(f"  exported to {target}")
-        lines.append(f"  import it anywhere with: /profiles import {target}")
+        lines.append(f"  import it anywhere with: hermes-profiles import {target}")
         return "\n".join(lines)
 
     source = load_source()
@@ -636,7 +641,7 @@ def import_distribution(directory: Path, as_name: str) -> str:
             names = sorted(p.name for p in parent.iterdir() if (p / SENTINEL).is_file())
             near = f"\n  distributions in {parent}: {', '.join(names) or '(none)'}"
         return (f"REFUSED — {directory} is not a distribution: no {SENTINEL} inside{near}\n"
-                f"  make one with: /profiles export <profile> --to <dir>")
+                f"  make one with: hermes-profiles export <profile> --to <dir>")
 
     name = as_name or declared_name(directory) or directory.name
     local = profiles_dir() / name
@@ -746,40 +751,40 @@ def import_from_source(wanted: str, as_name: str) -> str:
 
 USAGE = (
     "profiles — move Hermes profiles between machines\n"
-    "  /profiles                            what the source holds, and what differs here\n"
-    "  /profiles --local                    just this machine's profiles\n"
-    "  /profiles show <profile>             what it carries, part by part\n"
-    "  /profiles check                      is the clone behind the source?\n"
-    "  /profiles source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VALUE>] | off]\n"
-    "  /profiles export <profile> [--group <g>] [--only a,b] [--without c] [--to <dir> | --push]\n"
-    "  /profiles import <dir> [--as <name>]\n"
-    "  /profiles import --pull [<profile>]  [--as <name>]   no name: every profile in the source\n"
-    "  /profiles help"
+    "  hermes-profiles                            what the source holds, and what differs here\n"
+    "  hermes-profiles --local                    just this machine's profiles\n"
+    "  hermes-profiles show <profile>             what it carries, part by part\n"
+    "  hermes-profiles check                      is the clone behind the source?\n"
+    "  hermes-profiles source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VALUE>] | off]\n"
+    "  hermes-profiles export <profile> [--group <g>] [--only a,b] [--without c] [--to <dir> | --push]\n"
+    "  hermes-profiles import <dir> [--as <name>]\n"
+    "  hermes-profiles import --pull [<profile>]  [--as <name>]   no name: every profile in the source\n"
+    "  hermes-profiles help"
 )
 
 VERB_USAGE = {
-    "show": "/profiles show <profile>",
-    "check": "/profiles check          ·  is the clone behind the source?",
-    "source": "/profiles source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VAL>] | off]",
-    "export": "/profiles export <profile> [--group <g>] [--only a,b] [--without c] "
+    "show": "hermes-profiles show <profile>",
+    "check": "hermes-profiles check          ·  is the clone behind the source?",
+    "source": "hermes-profiles source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VAL>] | off]",
+    "export": "hermes-profiles export <profile> [--group <g>] [--only a,b] [--without c] "
               "[--to <dir> | --push]",
-    "import": "/profiles import <dir> [--as <name>]  ·  /profiles import --pull [<profile>] "
+    "import": "hermes-profiles import <dir> [--as <name>]  ·  hermes-profiles import --pull [<profile>] "
               "(no name: all)",
 }
 
 HELP = (
     "A profile travels as a distribution: what Hermes' own installer reads (distribution.yaml,\n"
     "SOUL.md, config.yaml, skills/, cron/jobs.json, hooks/, agents/) plus memories/ — which the\n"
-    "installer refuses to touch and this plugin places after it runs.\n"
+    "installer refuses to touch and this tool places after it runs.\n"
     "\n"
     "USING IT\n"
-    "  /profiles export gsd-phase-executor --to ~/bundles   one profile, a directory\n"
-    "  /profiles export gsd-phase-executor --push           into the declared source\n"
-    "  /profiles import ~/bundles/gsd-phase-executor        install it here\n"
-    "  /profiles import --pull gsd-phase-executor           clone/pull, then install\n"
+    "  hermes-profiles export gsd-phase-executor --to ~/bundles   one profile, a directory\n"
+    "  hermes-profiles export gsd-phase-executor --push           into the declared source\n"
+    "  hermes-profiles import ~/bundles/gsd-phase-executor        install it here\n"
+    "  hermes-profiles import --pull gsd-phase-executor           clone/pull, then install\n"
     "\n"
     "WHERE IT GOES\n"
-    "  /profiles source <git-url> [--branch main]     where exports go and imports come from\n"
+    "  hermes-profiles source <git-url> [--branch main]     where exports go and imports come from\n"
     "  --token-env <NAME>   the name of an environment variable holding the token\n"
     "  --token <VALUE>      the token itself, stored in profiles-source.json (0600)\n"
     "  with neither, a signed-in `gh` is used; with no gh, git's own credential.\n"
@@ -791,7 +796,7 @@ HELP = (
     "  credentials — and an export refuses a memory file that carries one.\n"
     "\n"
     "WHAT DOES NOT COME BACK ON ITS OWN\n"
-    "  memories: /profiles import copies them, keeping what was there under\n"
+    "  memories: hermes-profiles import copies them, keeping what was there under\n"
     "  <profile>/backups/memories-<stamp>/. The rest is Hermes' own install/update.\n"
     "\n"
     "READING A REFUSAL\n"
@@ -803,8 +808,8 @@ HELP = (
 
 def wrong(verb: str, problem: str) -> str:
     """A command called wrong: what is wrong, the exact form, and where to read more."""
-    usage = VERB_USAGE.get(verb) or "/profiles help"
-    return f"{problem}\n  usage: {usage}\n  → /profiles help"
+    usage = VERB_USAGE.get(verb) or "hermes-profiles help"
+    return f"{problem}\n  usage: {usage}\n  → hermes-profiles help"
 
 
 def say(problem: str, *hints: str) -> str:
@@ -827,7 +832,7 @@ def check_source() -> str:
     source = load_source()
     if not source.get("url"):
         return say("no source declared",
-                   "set it: /profiles source https://github.com/<owner>/<repo> [--branch main]")
+                   "set it: hermes-profiles source https://github.com/<owner>/<repo> [--branch main]")
     root, error = ensure_clone(source)
     if error:
         return "REFUSED — " + error
@@ -858,7 +863,7 @@ def check_source() -> str:
     lines = [f"behind origin/{branch} by {distance} commit(s)"]
     if profiles:
         lines.append(f"  profiles touched: {', '.join(profiles)}")
-    lines.append("  read it: /profiles show <profile>   ·   apply it: /profiles import --pull <profile>")
+    lines.append("  read it: hermes-profiles show <profile>   ·   apply it: hermes-profiles import --pull <profile>")
     return "\n".join(lines)
 
 
@@ -872,7 +877,7 @@ def listing(local_only: bool = False) -> str:
     source = load_source()
     if not source.get("url"):
         lines = ["no source declared — export works with directories until you set one",
-                 "  set it: /profiles source <git-url> [--branch main]",
+                 "  set it: hermes-profiles source <git-url> [--branch main]",
                  f"this machine: {', '.join(mine) or '(no profiles)'}"]
         return "\n".join(lines)
     root, error = ensure_clone(source)
@@ -898,7 +903,7 @@ def listing(local_only: bool = False) -> str:
     width = max(len(profile) for _, profile, _ in rows)
     body = [f"{group:10s} {profile:{width}s}  {state}" for group, profile, state in rows]
     body.append(f"\n{len(rows)} profile(s) · source {source['url']} · clone {root}")
-    body.append("  is the clone behind? /profiles check")
+    body.append("  is the clone behind? hermes-profiles check")
     return "\n".join(body)
 
 
@@ -908,7 +913,7 @@ def show_profile(name: str) -> str:
         near = difflib.get_close_matches(name, local_profiles(), n=1)
         hint = f" — did you mean '{near[0]}'?" if near else ""
         return say(f"no profile called '{name}' in {profiles_dir()}{hint}",
-                   "see what this machine has: /profiles --local")
+                   "see what this machine has: hermes-profiles --local")
 
     source = load_source()
     group, target, state = "", home, ""
@@ -935,10 +940,10 @@ def show_profile(name: str) -> str:
             detail = ", ".join(sorted(p.name for p in path.iterdir() if not skip_memory(p.name)))
         else:
             detail = f"{len(fingerprint(home, [entry]))} file(s)"
-        carrier = "tools: /profiles import" if entry == MEMORIES else "hermes profile install/update"
+        carrier = "tools: hermes-profiles import" if entry == MEMORIES else "hermes profile install/update"
         lines.append(f"  {entry:16s} {detail:34s} {carrier}")
-    lines.append(f"\n  export some of it: /profiles export {name} --only memories")
-    lines.append(f"  export all but one: /profiles export {name} --without skills")
+    lines.append(f"\n  export some of it: hermes-profiles export {name} --only memories")
+    lines.append(f"  export all but one: hermes-profiles export {name} --without skills")
     return "\n".join(lines)
 
 
@@ -947,7 +952,7 @@ def cmd_source(parts: list[str]) -> str:
         source = load_source()
         if not source.get("url"):
             return say("no source declared",
-                       "set it: /profiles source https://github.com/<owner>/<repo> [--branch main]",
+                       "set it: hermes-profiles source https://github.com/<owner>/<repo> [--branch main]",
                        "<owner> is your user or an organization — https, ssh://, git@ and file:// work",
                        f"file: {source_path()}")
         variable = str(source.get("token_env") or "")
@@ -965,8 +970,8 @@ def cmd_source(parts: list[str]) -> str:
             f"source: {source['url']} · branch {source.get('branch') or DEFAULT_BRANCH}",
             f"  auth:  {auth}",
             f"  clone: {directory} ({'cloned' if cloned else 'cloned on first use'})",
-            f"  export: /profiles export <profile> --push  (needs write)",
-            f"  import: /profiles import --pull <profile>  (needs read)",
+            f"  export: hermes-profiles export <profile> --push  (needs write)",
+            f"  import: hermes-profiles import --pull <profile>  (needs read)",
         ])
     value = parts[1]
     if value in {"off", "none", "-"}:
@@ -1003,7 +1008,7 @@ def cmd_source(parts: list[str]) -> str:
 
 def cmd_export(parts: list[str]) -> str:
     if len(parts) < 2:
-        return wrong("export", "which profile? /profiles export <profile> [--to <dir> | --push]")
+        return wrong("export", "which profile? hermes-profiles export <profile> [--to <dir> | --push]")
     name = parts[1]
     group, problem = flag_value(parts, "--group")
     if problem:
@@ -1021,7 +1026,7 @@ def cmd_export(parts: list[str]) -> str:
     dry = "--dry-run" in parts
     if not push and not to and not dry:
         return wrong("export", "where? give --to <dir>, or declare a source with "
-                               "/profiles source <url> and use --push")
+                               "hermes-profiles source <url> and use --push")
     return export_profile(name, group, [p.strip() for p in only.split(",") if p.strip()],
                           [p.strip() for p in without.split(",") if p.strip()],
                           to, push, dry)
@@ -1029,8 +1034,8 @@ def cmd_export(parts: list[str]) -> str:
 
 def cmd_import(parts: list[str]) -> str:
     if len(parts) < 2:
-        return wrong("import", "from where? /profiles import <dir> [--as <name>]  ·  "
-                               "/profiles import --pull <profile>")
+        return wrong("import", "from where? hermes-profiles import <dir> [--as <name>]  ·  "
+                               "hermes-profiles import --pull <profile>")
     as_name, problem = flag_value(parts, "--as")
     if problem:
         return wrong("import", problem + " — e.g. --as gsd-phase-executor")
@@ -1042,33 +1047,321 @@ def cmd_import(parts: list[str]) -> str:
     return import_distribution(Path(parts[1]).expanduser(), as_name)
 
 
-def handle_command(command: str = "", args: Optional[dict] = None, **_: Any) -> str:
-    """The `/profiles` command."""
-    parts = (command or "").split()
+# ---------------------------------------------------------------- the tool itself
+
+
+TOOL = "hermes-profiles"
+TOOL_REPO = "https://github.com/i-already-did-this-shit/hermes-profiles-plugin"
+
+
+def bin_dir() -> Path:
+    """Where this OS keeps user commands — never inside a checkout, never inside a profile."""
+    custom = _env("HERMES_PROFILES_BIN_DIR")
+    if custom:
+        return Path(custom).expanduser()
+    xdg = _env("XDG_BIN_HOME")
+    if xdg:
+        return Path(xdg).expanduser()
+    if os.name == "nt":
+        base = _env("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "Programs" / TOOL
+    return Path.home() / ".local" / "bin"
+
+
+def on_path(directory: Path) -> bool:
+    target = os.path.realpath(directory)
+    return any(entry and os.path.realpath(Path(entry).expanduser()) == target
+               for entry in _env("PATH").split(os.pathsep))
+
+
+def tool_checkout() -> Path:
+    """This tool's own git checkout, which is what `update` pulls."""
+    return data_home() / f"{TOOL}-tool"
+
+
+def self_install(directory: Path) -> tuple[bool, str]:
+    """Put this script where commands live.
+
+    A tool that only runs from its checkout disappears the day the checkout moves.
+    """
+    source = Path(os.path.realpath(__file__))
+    destination = directory / TOOL
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        if destination.exists() and Path(os.path.realpath(destination)) == source:
+            return True, f"already at {destination}"
+        if destination.is_symlink():
+            destination.unlink()
+        destination.write_bytes(source.read_bytes())
+        destination.chmod(0o755)
+    except OSError as exc:
+        return False, f"{directory}: {exc}"
+    hint = "" if on_path(directory) else (f" — {directory} is not on PATH; add it: "
+                                          f'export PATH="{directory}:$PATH"')
+    return True, f"{destination}{hint}"
+
+
+def refresh_self() -> str:
+    """Copy the checkout's version of this file over the installed one."""
+    source = tool_checkout() / "bin" / TOOL
+    destination = bin_dir() / TOOL
+    if not source.is_file():
+        return "self: no checkout to refresh from"
+    if not destination.exists():
+        return "self: not installed — hermes-profiles install"
+    try:
+        if source.read_bytes() == destination.read_bytes():
+            return "self: current"
+        destination.write_bytes(source.read_bytes())
+        destination.chmod(0o755)
+    except OSError as exc:
+        return f"self: {exc}"
+    return "self: refreshed"
+
+
+def update_tool() -> tuple[str, int]:
+    checkout = tool_checkout()
+    if not (checkout / ".git").is_dir():
+        return (f"no checkout at {checkout}\n"
+                f"  create it once: hermes-profiles install --source <git-url>\n"
+                f"  (that also keeps this tool updatable)", 1)
+    before = run_git(["rev-parse", "--short", "HEAD"], checkout)[1].strip()
+    code, pull_out = run_git(["pull", "--ff-only"], checkout)
+    after = run_git(["rev-parse", "--short", "HEAD"], checkout)[1].strip()
+    if code != 0:
+        return f"pull failed: {(pull_out.splitlines() or ['no output'])[-1]}", 1
+    moved = f"tool: {before} → {after}" if before != after else f"tool: {after} (current)"
+    return f"{moved}\n  {refresh_self()}", 0
+
+
+# ---------------------------------------------------------------- doctor
+
+
+def doctor() -> tuple[str, int]:
+    """What this machine has, and what is broken. Reads only; it never installs a profile.
+
+    It prints as it measures: a machine that stalls names the profile it stalled on.
+    """
+    problems = 0
+    binary = hermes_binary()
+    source = load_source()
+    root = source_dir(source) if source.get("url") else None
+    clone_error = ""
+    if source.get("url"):
+        # a doctor that cannot see the source is not a doctor: cloning it is a read
+        root, clone_error = ensure_clone(source)
+    mine = local_profiles()
+
+    print("hermes-profiles doctor — this machine")
+    print()
+    print(f"  hermes       {binary or 'NOT FOUND — set HERMES_BIN or fix PATH'}")
+    if not binary:
+        problems += 1
+    print(f"  data home    {data_home()}")
+    print(f"  profiles     {len(mine)} in {profiles_dir()}")
+    installed = bin_dir() / TOOL
+    where = "on PATH" if on_path(bin_dir()) else "NOT on PATH"
+    print(f"  this tool    {installed} "
+          f"({'installed' if installed.exists() else 'not installed'} · {where})")
+    if root and (root / ".git").is_dir():
+        rev = run_git(["rev-parse", "--short", "HEAD"], root)[1].strip()
+        print(f"  checkout     {root} ({rev})")
+    else:
+        print(f"  checkout     {root or '—'} (not cloned yet)")
+
+    if not source.get("url"):
+        print()
+        print("  source       none declared — export/import work with directories only")
+        print("  declare it   hermes-profiles source <git-url> [--branch main]")
+        return "", (1 if problems else 0)
+
+    rows: list[tuple[str, str]] = []
+    if clone_error:
+        print()
+        print("  " + clone_error.replace("\n", "\n  "))
+        problems += 1
+    elif root and (root / ".git").is_dir():
+        token = token_for(source)
+        branch = str(source.get("branch") or DEFAULT_BRANCH)
+        code, out = fetch_branch(root, str(source.get("url")), branch, token)
+        if code != 0:
+            print()
+            print("  " + git_error("fetch", out, token).replace("\n", "\n  "))
+            problems += 1
+        else:
+            rows = published(root)
+
+    print()
+    width = max([len(name) for _, name in rows] + [len(name) for name in mine] + [8])
+    if not rows and not mine:
+        print("  nothing here and nothing there")
+    for group, name in rows:
+        local = profiles_dir() / name
+        if not local.is_dir():
+            print(f"  {group:6s} {name:{width}s}  not on this machine", flush=True)
+            continue
+        target = distribution_dir(root, group, name)
+        added, changed, removed = difference(local, target, base_entries(local, target))
+        state = ("in sync" if not (added or changed or removed)
+                 else f"differs ({len(added)}+ {len(changed)}~ {len(removed)}-)")
+        missing = [part for part in ("SOUL.md", "config.yaml") if not (local / part).is_file()]
+        if missing:
+            state += f" · missing {', '.join(missing)}"
+            problems += 1
+        memories = local / MEMORIES
+        count = (sum(1 for item in memories.glob("*")
+                     if item.is_file() and not skip_memory(item.name))
+                 if memories.is_dir() else 0)
+        print(f"  {group:6s} {name:{width}s}  {state} · {count} memor(y)/ies", flush=True)
+    for name in sorted(set(mine) - {profile for _, profile in rows}):
+        print(f"  {'-':6s} {name:{width}s}  not in the source", flush=True)
+    print()
+    print(f"  {len(rows)} in the source · {len(mine)} here · {problems} with something to fix")
+    if problems:
+        print("  fix: hermes-profiles import --pull <name>   ·   hermes-profiles source <url>")
+    return "", (1 if problems else 0)
+
+
+# ---------------------------------------------------------------- the wizard
+
+
+def install(source_url: str, branch: str, token_env: str, token: str, wanted: str,
+            tool_too: bool) -> tuple[str, int]:
+    """First run on a machine: find Hermes, declare the source, import what it holds."""
+    binary = hermes_binary()
+    if not binary:
+        return ("hermes was not found on this machine.\n"
+                "  this tool moves Hermes profiles: it needs the CLI to install them.\n"
+                "  set HERMES_BIN to its path, or run this where `hermes` resolves.", 1)
+    lines = [f"  hermes       {binary}",
+             f"  data home    {data_home()}",
+             f"  profiles     {len(local_profiles())} here"]
+
+    if source_url:
+        data = {"url": source_url, "branch": branch or DEFAULT_BRANCH}
+        if token_env:
+            data["token_env"] = token_env
+        if token:
+            data["token"] = token
+        save_source(data)
+        lines.append(f"  source       {source_url} · branch {data['branch']}   "
+                     f"(stored in {source_path()})")
+
+    source = load_source()
+    if not source.get("url"):
+        lines += ["",
+                  "  no source declared, and --source was not given.",
+                  "  declare one: hermes-profiles install --source <git-url> [--branch main]",
+                  "  or just:     hermes-profiles source <git-url>"]
+        return "\n".join(lines), 2
+
+    root, error = ensure_clone(source)
+    if error:
+        return "REFUSED — " + error, 1
+    token_used = token_for(source)
+    code, out = run_git(["pull", "--ff-only", authenticated(str(source.get("url")), token_used),
+                         str(source.get("branch") or DEFAULT_BRANCH)], root)
+    if code != 0 and "up to date" not in out.lower():
+        return git_error("pull", out, token_used), 1
+
+    targets = published(root)
+    if not targets:
+        return f"  the source holds no distribution: {root}", 1
+    lines.append(f"  source holds {len(targets)} distribution(s)")
+
+    names = [name for _, name in targets]
+    if wanted and wanted != "all":
+        asked = [part.strip() for part in wanted.split(",") if part.strip()]
+        unknown = [part for part in asked if part not in names]
+        if unknown:
+            lines.append(f"  no such profile in the source: {', '.join(unknown)}")
+            lines.append(f"  it holds: {', '.join(names)}")
+            return "\n".join(lines), 2
+        names = asked
+
+    lines.append("")
+    failed = 0
+    for group, name in targets:
+        if name not in names:
+            continue
+        out = import_distribution(distribution_dir(root, group, name), "")
+        lines.append(f"  {out.splitlines()[0] if out else 'no output'}")
+        if out.startswith("REFUSED"):
+            failed += 1
+
+    if tool_too:
+        ok, detail = self_install(bin_dir())
+        lines.append(f"  tool         {detail}" if ok else f"  tool         NOT installed — {detail}")
+        checkout = tool_checkout()
+        if not (checkout / ".git").is_dir():
+            checkout.parent.mkdir(parents=True, exist_ok=True)
+            code, out = run_git(["clone", TOOL_REPO, str(checkout)], checkout.parent)
+            lines.append("  checkout     ready" if code == 0
+                         else f"  checkout     not cloned — {(out.splitlines() or ['-'])[-1]}")
+
+    lines.append("")
+    lines.append(f"  {len(names) - failed} of {len(names)} imported"
+                 + (f" · {failed} refused" if failed else ""))
+    lines.append("  verify: hermes-profiles doctor")
+    return "\n".join(lines), (1 if failed else 0)
+
+
+# ---------------------------------------------------------------- the command surface
+
+
+def dispatch(argv: list[str]) -> tuple[str, int]:
+    """(text, exit code). Printing is the caller's business, so the same path serves tests."""
+    parts = list(argv)
     if not parts:
-        return listing()
+        return listing(), 0
     verb, rest = parts[0], parts[1:]
-    if verb in {"help", "?"}:
-        return HELP
-    if verb in {"--local", "local"}:
-        return listing(local_only=True)
+
+    if verb in {"help", "-h", "--help", "?"}:
+        return HELP, 0
+    if verb in {"doctor", "diag"}:
+        return doctor()
+
+    def flag(name: str) -> str:
+        value, _ = flag_value(parts, name)
+        return value
+
+    if verb in {"install", "setup"}:
+        return install(flag("--source"), flag("--branch"), flag("--token-env"), flag("--token"),
+                       flag("--profiles") or "all", "--no-tool" not in parts)
+    if verb in {"update", "upgrade"}:
+        return update_tool()
+    if verb in {"local", "--local"}:
+        return listing(local_only=True), 0
     if verb in {"check", "status"}:
-        return check_source()
+        text = check_source()
+        return text, (1 if text.startswith("REFUSED") else 0)
     if verb == "show":
         if not rest:
-            return wrong("show", "which profile? /profiles show <profile>")
-        return show_profile(rest[0])
+            return wrong("show", "which profile? hermes-profiles show <profile>"), 2
+        return show_profile(rest[0]), 0
     if verb == "source":
-        return cmd_source(parts)
-    if verb == "export":
-        return cmd_export(parts)
-    if verb == "import":
-        return cmd_import(parts)
-    close = difflib.get_close_matches(verb, list(VERB_USAGE) + ["help"], n=1)
+        return cmd_source(parts), 0
+    if verb in {"export", "import"}:
+        text = cmd_export(parts) if verb == "export" else cmd_import(parts)
+        return text, (1 if text.startswith("REFUSED") else 0)
+
+    close = difflib.get_close_matches(
+        verb, ["doctor", "install", "update", "local", "check", "show", "source", "export",
+               "import", "help"], n=1)
     hint = f" — did you mean '{close[0]}'?" if close else ""
-    return f"unknown command '{verb}'{hint}\n\n" + USAGE
+    return f"unknown command '{verb}'{hint}\n\n{USAGE}", 2
 
 
-def register(ctx) -> None:
-    ctx.register_command("profiles", handler=handle_command,
-                         description="Move Hermes profiles between machines: source, export, import.")
+def main(argv: Optional[list[str]] = None) -> int:
+    text, code = dispatch(list(sys.argv[1:] if argv is None else argv))
+    if text:
+        print(text)
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        raise SystemExit(0)
