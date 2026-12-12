@@ -1050,13 +1050,13 @@ HELP = (
     "  memories: htshare import copies them, keeping what was there under\n"
     "  <profile>/backups/memories-<stamp>/. The rest is Hermes' own install/update.\n"
     "\n"
-    "WATCHING FOR DRIFT (opt-in)
-  htshare watch on && htshare watch gsd-phase-executor
-  From then on, `htshare watch check` says whether the profile changed here since the last export
-  or import — and it measures the source too, because "differs" can mean you changed it or the
-  repository did. It suggests an export only when the change is yours alone.
-
-READING A REFUSAL\n"
+    "WATCHING FOR DRIFT (opt-in)\n"
+    "  htshare watch on && htshare watch gsd-phase-executor\n"
+    "  From then on, `htshare watch check` says whether the profile changed here since the last\n"
+    "  export or import — and it measures the source too, because 'differs' can mean you changed\n"
+    "  it or the repository did. It suggests an export only when the change is yours alone.\n"
+    "\n"
+    "READING A REFUSAL\n"
     "  The first line says what is wrong and, when it can, the closest name. Then the exact form\n"
     "  of the command. `git said:` quotes the remote — a permission, an expired token, a closed\n"
     "  repository. The token is never printed."
