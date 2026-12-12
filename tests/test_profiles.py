@@ -693,5 +693,21 @@ class ProfilesTest(unittest.TestCase):
         text, code = run_stream("watch check")
         self.assertIn("watch is off", text)
 
+
+    def test_status_reports_the_machine_and_not_only_the_source(self):
+        self._source_with_two()
+        text, code = run_stream("status")
+        self.assertEqual(code, 0)
+        for field in ("hermes", "tool", "profiles", "source", "clone", "in source",
+                      "watch", "next"):
+            self.assertIn(field, text, text)
+
+    def test_bare_htshare_and_status_say_the_same_thing(self):
+        self._source_with_two()
+        bare, _ = run_stream("")
+        named, _ = run_stream("status")
+        self.assertEqual(bare.split("\n")[0], named.split("\n")[0])
+        self.assertIn("in source", bare)
+
 if __name__ == "__main__":
     unittest.main()

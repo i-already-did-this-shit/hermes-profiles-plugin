@@ -1560,12 +1560,26 @@ def plan_for(root: Path, group: str, name: str) -> dict:
 
 
 def status() -> tuple[str, int]:
-    """The view with no argument: what this machine has, and the one command to run next."""
+    """The view with no argument: what this machine is, and the one command to run next.
+
+    Everything here is measured, and nothing here is a guess: the binary Hermes resolves to, where
+    the profiles are, where the clone is and how far behind, what differs, and what is being
+    watched. A status that cannot be acted on is a wall of text.
+    """
     source = load_source()
     mine = local_profiles()
-    print(f"{PRODUCT} — this machine")
+    checkout = tool_checkout()
+    revision = (run_git(["rev-parse", "--short", "HEAD"], checkout)[1].strip()
+                if (checkout / ".git").is_dir() else "")
+    installed = bin_dir() / TOOL
+    here = "installed" if installed.exists() else "not installed"
+    print(f"{PRODUCT} — this machine" + (f" · {revision}" if revision else ""))
     print()
+    print(f"  hermes     {hermes_binary() or 'NOT FOUND — set HERMES_BIN or fix PATH'}")
+    print(f"  tool       {installed} ({here}"
+          + ("" if on_path(bin_dir()) else ", not on PATH") + ")")
     print(f"  profiles   {len(mine)} here · {profiles_dir()}")
+
     if not source.get("url"):
         print("  source     none declared")
         print()
@@ -1591,6 +1605,7 @@ def status() -> tuple[str, int]:
               + (f" · clone {distance} commit(s) behind" if distance else " · up to date"))
     if fetch_code != 0:
         print("  " + git_error("fetch", fetch_out, token).replace("\n", "\n  "))
+    print(f"  clone      {root} ({run_git(['rev-parse', '--short', 'HEAD'], root)[1].strip()})")
 
     rows = [plan_for(root, group, name) for group, name in published(root)]
     in_sync = [row for row in rows if row["action"] == "skip"]
@@ -1601,6 +1616,14 @@ def status() -> tuple[str, int]:
           f"{len(differ)} differ · {len(missing)} not here")
     if local_only:
         print(f"  local only {', '.join(local_only)}")
+
+    watch = load_watch()
+    if not watch.get("enabled"):
+        print("  watch      off" + (" (marks kept)" if watch.get("profiles") else ""))
+    else:
+        drifted, _ = watch_summary()
+        print(f"  watch      on · {len(watch.get('profiles') or {})} marked · "
+              f"{drifted} differ" + (" — htshare watch check" if drifted else ""))
 
     print()
     if differ or missing:
