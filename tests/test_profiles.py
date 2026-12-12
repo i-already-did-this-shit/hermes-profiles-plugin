@@ -135,7 +135,7 @@ class ProfilesTest(unittest.TestCase):
         run(f"export payments --to {out}")
         self.assertFalse((out / "payments" / "skills").exists(),
                          "the manifest is the contract: a plain run must not bring it back")
-        run(f"export payments --to {out} --only skills")
+        run(f"export payments --to {out} --only skills --yes")
         self.assertTrue((out / "payments" / "skills").is_dir())
 
     def test_export_without_a_destination_names_the_way_out(self):
@@ -156,7 +156,7 @@ class ProfilesTest(unittest.TestCase):
         out = Path(self.home, "b")
         run(f"export payments --to {out}")
         self._fake_hermes()
-        said = run(f"import {out / 'payments'} --as copy")
+        said = run(f"import {out / 'payments'} --as copy --yes")
         self.assertIn("installed", said)
         self.assertIn("1 memor", said)
         self.assertTrue((Path(self.home, "profiles", "copy", "memories", "MEMORY.md")).is_file())
@@ -170,7 +170,7 @@ class ProfilesTest(unittest.TestCase):
         run(f"export payments --to {out}")
         self._fake_hermes()
         run(f"import {out / 'payments'} --as copy")
-        said = run(f"import {out / 'payments'} --as copy")
+        said = run(f"import {out / 'payments'} --as copy --yes")
         self.assertIn("previous memories kept at", said)
         backups = list(Path(self.home, "profiles", "copy", "backups").glob("memories-*"))
         self.assertEqual(len(backups), 1)
@@ -296,7 +296,7 @@ class ProfilesTest(unittest.TestCase):
         # first import: install
         run(f"import {out / 'payments'} --as copy")
         # second import: the same profile now exists, so it must be an update
-        said = run(f"import {out / 'payments'} --as copy")
+        said = run(f"import {out / 'payments'} --as copy --yes")
         self.assertIn("updated", said)
         calls = self._calls()
         self.assertTrue(any("profile update copy" in call for call in calls), calls)
@@ -424,7 +424,7 @@ class ProfilesTest(unittest.TestCase):
         calls = []
         with mock.patch.object(profiles, "hermes_binary", return_value="/usr/bin/hermes"), \
              mock.patch.object(profiles, "import_distribution",
-                               side_effect=lambda d, n: calls.append(d) or "p1 installed"):
+                               side_effect=lambda d, n, *a: calls.append(d) or "p1 installed"):
             profiles.install(str(repo), "", "", "", "all", False)
         self.assertEqual([d.name for d in calls], ["p1"])
         self.assertEqual(profiles.load_source()["url"], str(repo))
@@ -434,7 +434,7 @@ class ProfilesTest(unittest.TestCase):
         calls = []
         with mock.patch.object(profiles, "hermes_binary", return_value="/usr/bin/hermes"), \
              mock.patch.object(profiles, "import_distribution",
-                               side_effect=lambda d, n: calls.append(d) or "ok"):
+                               side_effect=lambda d, n, *a: calls.append(d) or "ok"):
             profiles.install(str(repo), "", "", "", "nope", False)
         self.assertEqual(calls, [])
 
@@ -443,7 +443,7 @@ class ProfilesTest(unittest.TestCase):
         calls = []
         with mock.patch.object(profiles, "hermes_binary", return_value="/usr/bin/hermes"), \
              mock.patch.object(profiles, "import_distribution",
-                               side_effect=lambda d, n: calls.append(d) or "ok"), \
+                               side_effect=lambda d, n, *a: calls.append(d) or "ok"), \
              mock.patch.object(profiles, "self_install", return_value=(True, "x")), \
              mock.patch.object(profiles, "tool_checkout", return_value=self.home / "tool"):
             text, code = profiles.install(str(repo), "", "", "", "none", True)
@@ -486,6 +486,37 @@ class ProfilesTest(unittest.TestCase):
         self.assertTrue(ok, detail)
         self.assertTrue((target / "htshare").is_file())
         self.assertTrue(os.access(target / "htshare", os.X_OK))
+
+
+    # --- a name that already exists is a decision, not a detail
+
+    def test_import_over_an_existing_profile_is_refused_without_yes(self):
+        self._profile()
+        out = self.home / "bundles"
+        run(f"export payments --to {out}")
+        # a profile that already exists here, as a previous install would have left it
+        target = profiles.profiles_dir() / "copy" / "SOUL.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("mine, not the source's\n")
+        before = target.read_text()
+        said = run(f"import {out / 'payments'} --as copy")
+        self.assertIn("REFUSED", said)
+        self.assertIn("--yes", said)
+        self.assertEqual(target.read_text(), before)
+
+    def test_export_over_an_existing_directory_is_refused_without_yes(self):
+        self._profile()
+        out = self.home / "bundles"
+        run(f"export payments --to {out}")
+        marker = out / "payments" / "SOUL.md"
+        before = marker.read_text()
+        marker.write_text("edited by hand\n")
+        said = run(f"export payments --to {out}")
+        self.assertIn("REFUSED", said)
+        self.assertIn("--yes", said)
+        self.assertEqual(marker.read_text(), "edited by hand\n")
+        run(f"export payments --to {out} --yes")
+        self.assertNotEqual(marker.read_text(), "edited by hand\n")
 
 if __name__ == "__main__":
     unittest.main()

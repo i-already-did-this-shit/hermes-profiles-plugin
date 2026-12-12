@@ -222,6 +222,32 @@ def ensure_clone(source: dict[str, str]) -> tuple[Path, str]:
     return directory, ""
 
 
+def confirm(question: str, word: str, assume_yes: bool, also: str = "") -> bool:
+    """A typed word before a name collides, because a `y` is typed by reflex.
+
+    With no terminal (an agent calling this) the act refuses instead of guessing: a script that can
+    overwrite a profile with --yes is a script that will.
+    """
+    if assume_yes:
+        return True
+    if not sys.stdin.isatty():
+        print(f"  refused: no terminal to confirm in. Pass --yes to mean it.\n  {question}",
+              file=sys.stderr)
+        return False
+    print(f"  {question}")
+    if also:
+        print(f"  {also}")
+    try:
+        typed = input(f"  type '{word}' to continue: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    if typed != word:
+        print("  nothing was done.")
+        return False
+    return True
+
+
 # ---------------------------------------------------------------- what a profile carries
 
 
@@ -442,7 +468,7 @@ def local_profiles() -> list[str]:
 
 
 def export_profile(name: str, group: str, only: list[str], without: list[str],
-                   to: str, push: bool, dry_run: bool) -> str:
+                   to: str, push: bool, dry_run: bool, assume_yes: bool = False) -> str:
     home = profiles_dir() / name
     if not home.is_dir():
         near = difflib.get_close_matches(name, local_profiles(), n=3)
@@ -477,6 +503,17 @@ def export_profile(name: str, group: str, only: list[str], without: list[str],
         # a directory export is just this profile, unless the caller asked for a group
         group = group or group_of(root, name) or ""
         target = root / group / name if group else root / name
+
+    if target.is_dir() and not dry_run and any(target.iterdir()):
+        in_source = push or bool(group_of(root, name))
+        if not confirm(
+                f"'{name}' already exists at {target} — overwrite it?",
+                "overwrite", assume_yes,
+                ("the export mirrors this machine: files the profile no longer has are deleted"
+                 if in_source else "the directory is rewritten as a mirror of this profile")):
+            return (f"REFUSED — {target} was left as it is\n"
+                    f"  export over it: htshare export {name} "
+                    + ("--push --yes" if push else f"--to {to} --yes"))
 
     owned_now = owned(home)
     if not owned_now:
@@ -632,7 +669,7 @@ def copy_memories(source: Path, target: Path) -> tuple[int, Optional[Path]]:
     return written, backup
 
 
-def import_distribution(directory: Path, as_name: str) -> str:
+def import_distribution(directory: Path, as_name: str, assume_yes: bool = False) -> str:
     """Install a distribution and place its memories, which Hermes' installer refuses to touch."""
     if not (directory / SENTINEL).is_file():
         near = ""
@@ -649,6 +686,14 @@ def import_distribution(directory: Path, as_name: str) -> str:
     # a profile that exists but was never one (only install --force can replace it), and nothing.
     has_manifest = (local / SENTINEL).is_file()
     exists = local.is_dir() and any(local.iterdir())
+    if exists and not confirm(
+            f"'{name}' already exists on this machine — replace it with the copy in {directory}?",
+            "replace", assume_yes,
+            f"{'it was installed from a distribution: update overwrites what it owns' if has_manifest else 'it was not installed from a distribution: install --force replaces it'}\n"
+            f"  memories are backed up under {local.name}/backups/; config, SOUL and skills are not."):
+        return (f"REFUSED — '{name}' was left as it is\n"
+                f"  import over it: htshare import {directory} --yes"
+                + (f" --as {as_name}" if as_name else ""))
     forced = exists and not has_manifest
     if has_manifest:
         command, verb, past = ["profile", "update", name, "-y"], "update", "updated"
@@ -700,7 +745,7 @@ def declared_name(directory: Path) -> str:
     return ""
 
 
-def import_all_from_source() -> str:
+def import_all_from_source(assume_yes: bool = False) -> str:
     """Pull the source once, then install or update every distribution it holds."""
     source = load_source()
     root, error = ensure_clone(source)
@@ -717,7 +762,7 @@ def import_all_from_source() -> str:
     lines = []
     failed = 0
     for group, profile in targets:
-        out = import_distribution(distribution_dir(root, group, profile), "")
+        out = import_distribution(distribution_dir(root, group, profile), "", assume_yes)
         lines.append(out.splitlines()[0])
         if out.startswith("REFUSED"):
             failed += 1
@@ -727,7 +772,7 @@ def import_all_from_source() -> str:
     return "\n".join([head, *[f"  {line}" for line in lines]])
 
 
-def import_from_source(wanted: str, as_name: str) -> str:
+def import_from_source(wanted: str, as_name: str, assume_yes: bool = False) -> str:
     source = load_source()
     root, error = ensure_clone(source)
     if error:
@@ -743,7 +788,7 @@ def import_from_source(wanted: str, as_name: str) -> str:
         near = difflib.get_close_matches(wanted, [p for _, p in published(root)], n=1)
         hint = f"\n  did you mean '{near[0]}'?" if near else ""
         return f"'{wanted}' is not in the source{hint}\n  profiles there: {', '.join(here)}"
-    return import_distribution(distribution_dir(root, group, wanted), as_name)
+    return import_distribution(distribution_dir(root, group, wanted), as_name, assume_yes)
 
 
 # ---------------------------------------------------------------- the command surface
@@ -1024,12 +1069,13 @@ def cmd_export(parts: list[str]) -> str:
         return wrong("export", problem + " — e.g. --without skills")
     push = "--push" in parts
     dry = "--dry-run" in parts
+    assume_yes = "--yes" in parts
     if not push and not to and not dry:
         return wrong("export", "where? give --to <dir>, or declare a source with "
                                "htshare source <url> and use --push")
     return export_profile(name, group, [p.strip() for p in only.split(",") if p.strip()],
                           [p.strip() for p in without.split(",") if p.strip()],
-                          to, push, dry)
+                          to, push, dry, assume_yes)
 
 
 def cmd_import(parts: list[str]) -> str:
@@ -1041,10 +1087,10 @@ def cmd_import(parts: list[str]) -> str:
         return wrong("import", problem + " — e.g. --as gsd-phase-executor")
     if parts[1] in {"--pull", "pull"}:
         if len(parts) > 2 and not parts[2].startswith("--"):
-            return import_from_source(parts[2], as_name)
+            return import_from_source(parts[2], as_name, "--yes" in parts)
         # no name means all of them: pull once, then install or update what the source holds
-        return import_all_from_source()
-    return import_distribution(Path(parts[1]).expanduser(), as_name)
+        return import_all_from_source("--yes" in parts)
+    return import_distribution(Path(parts[1]).expanduser(), as_name, "--yes" in parts)
 
 
 # ---------------------------------------------------------------- the tool itself
@@ -1226,8 +1272,12 @@ def doctor() -> tuple[str, int]:
 # ---------------------------------------------------------------- the wizard
 
 
+_WIZARD_FLAGS: list[str] = []
+
+
 def install(source_url: str, branch: str, token_env: str, token: str, wanted: str,
-            tool_too: bool) -> tuple[str, int]:
+            tool_too: bool, assume_yes: bool = False) -> tuple[str, int]:
+    _WIZARD_FLAGS[:] = ["--yes"] if assume_yes else []
     """First run on a machine: find Hermes, declare the source, import what it holds."""
     binary = hermes_binary()
     if not binary:
@@ -1288,7 +1338,8 @@ def install(source_url: str, branch: str, token_env: str, token: str, wanted: st
     for group, name in targets:
         if name not in names:
             continue
-        out = import_distribution(distribution_dir(root, group, name), "")
+        out = import_distribution(distribution_dir(root, group, name), "",
+                                  "--yes" in _WIZARD_FLAGS)
         lines.append(f"  {out.splitlines()[0] if out else 'no output'}")
         if out.startswith("REFUSED"):
             failed += 1
@@ -1332,7 +1383,7 @@ def dispatch(argv: list[str]) -> tuple[str, int]:
 
     if verb in {"install", "setup"}:
         return install(flag("--source"), flag("--branch"), flag("--token-env"), flag("--token"),
-                       flag("--profiles") or "all", "--no-tool" not in parts)
+                       flag("--profiles") or "all", "--no-tool" not in parts, "--yes" in parts)
     if verb in {"update", "upgrade"}:
         return update_tool()
     if verb in {"local", "--local"}:
