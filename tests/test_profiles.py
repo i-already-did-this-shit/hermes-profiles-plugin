@@ -626,6 +626,17 @@ class ProfilesTest(unittest.TestCase):
         self.assertIn("in sync", text)
         self.assertEqual(code, 0)
 
+    def test_watch_ignores_what_the_distribution_never_carries(self):
+        self._source_with_two()
+        run_stream("status")
+        run_stream("watch alpha")
+        # a cron job lives in the profile and never travels in a distribution
+        (profiles.profiles_dir() / "alpha" / "cron").mkdir(exist_ok=True)
+        (profiles.profiles_dir() / "alpha" / "cron" / "jobs.json").write_text("[]")
+        text, code = run_stream("watch check")
+        self.assertIn("in sync", text)
+        self.assertEqual(code, 0)
+
     def test_a_local_edit_is_named_and_export_is_suggested(self):
         self._source_with_two()
         run_stream("status")
@@ -831,6 +842,46 @@ class ProfilesTest(unittest.TestCase):
             self._cache(0)
             _, code = profiles.dispatch(["doctor", "--strict"])
         self.assertEqual(code, 0)
+
+
+    # --- publishing what differs, all at once
+
+    def test_push_publishes_only_what_differs(self):
+        self._source_with_two()
+        run_stream("status")
+        # a local edit is what publishing is for
+        (profiles.profiles_dir() / "alpha" / "SOUL.md").write_text("# alpha, edited here\n")
+        published = []
+        with mock.patch.object(profiles, "export_profile",
+                               side_effect=lambda name, *a, **k: published.append(name) or "ok"):
+            text, code = run_stream("push --yes")
+        self.assertEqual(published, ["alpha"], text)
+        self.assertEqual(code, 0)
+
+    def test_push_dry_run_publishes_nothing(self):
+        self._source_with_two()
+        run_stream("status")
+        (profiles.profiles_dir() / "alpha" / "SOUL.md").write_text("# alpha, edited here\n")
+        published = []
+        with mock.patch.object(profiles, "export_profile",
+                               side_effect=lambda name, *a, **k: published.append(name) or "ok"):
+            text, code = run_stream("push --dry-run")
+        self.assertEqual(published, [])
+        self.assertIn("nothing was done", text)
+        self.assertEqual(code, 0)
+
+    def test_push_needs_a_source(self):
+        self._profile()
+        text, code = run_stream("push")
+        self.assertIn("no source declared", text)
+        self.assertEqual(code, 2)
+
+    def test_push_names_profiles_that_are_not_in_the_source(self):
+        self._source_with_two()
+        run_stream("status")
+        self._profile(name="local-only")
+        text, _ = run_stream("push --dry-run")
+        self.assertIn("not in the source — needs --group", text)
 
 if __name__ == "__main__":
     unittest.main()

@@ -863,10 +863,28 @@ def save_watch(data: dict) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def entry_names(name: str) -> list[str]:
+    """The entries that travel for this profile — the manifest's word, not everything on disk.
+
+    The same ruler `doctor` and `diff` use. A profile also holds cron jobs, hooks and caches the
+    distribution never carries; counting them here made the watch cry wolf against a source that
+    agreed with it.
+    """
+    home = profiles_dir() / name
+    source = load_source()
+    if source.get("url"):
+        root, error = ensure_clone(source)
+        if not error:
+            group = group_of(root, name)
+            if group is not None:
+                return base_entries(home, distribution_dir(root, group, name))
+    return owned(home)
+
+
 def local_fingerprint(name: str) -> dict[str, str]:
     """What this profile holds right now — the thing a baseline is compared against."""
     home = profiles_dir() / name
-    return fingerprint(home, owned(home)) if home.is_dir() else {}
+    return fingerprint(home, entry_names(name)) if home.is_dir() else {}
 
 
 def source_fingerprint(name: str) -> tuple[dict[str, str], str]:
@@ -881,7 +899,7 @@ def source_fingerprint(name: str) -> tuple[dict[str, str], str]:
     if group is None:
         return {}, "not in the source"
     target = distribution_dir(root, group, name)
-    return fingerprint(target, owned(target)), ""
+    return fingerprint(target, entry_names(name)), ""
 
 
 def moved(before: dict[str, str], after: dict[str, str]) -> tuple[int, int, int]:
@@ -1079,6 +1097,9 @@ HELP = (
     "                                     --strict also fails when this binary is behind\n"
     "  htshare source <git-url>|off       where exports go and imports come from\n"
     "  htshare export <p> [--push]        write one profile to a directory, or to the source\n"
+    "  htshare push [--dry-run] [--yes] [--profiles a,b]\n"
+    "                                   publish every profile that differs — the mirror of\n"
+    "                                   import --pull, for the machine that authors profiles\n"
     "  htshare import <dir> | --pull [<p>] [--dry-run] [--yes]\n"
     "  htshare diff <profile>             the files behind a 'differs'\n"
     "  htshare check [--strict] [--json]  is the clone behind the source?\n"
@@ -1128,6 +1149,11 @@ HELP = (
     "  status/doctor/check/show also take --json.\n"
     "  Freshness is measured by `update` and `doctor` and kept in <data home>/hermes-teamshare/\n"
     "  update.json; reads repeat it and never touch the network.\n"
+    "\n"
+    "WHO WRITES\n"
+    "  One machine authors and publishes (`htshare push`); the others only receive\n"
+    "  (`import --pull`). A read-only token on the receiving side fails at the push, naming the\n"
+    "  permission — it does not half-write.\n"
     "\n"
     "READING A REFUSAL\n"
     "  The first line says what is wrong and, when it can, the closest name. Then the exact form\n"
@@ -1376,6 +1402,73 @@ def cmd_import(parts: list[str]) -> str:
         # no name means all of them: pull once, then install or update what the source holds
         return import_all_from_source("--yes" in parts)
     return import_distribution(Path(parts[1]).expanduser(), as_name, "--yes" in parts)
+
+
+# ---------------------------------------------------------------- publishing, measured
+
+
+def push_all(assume_yes: bool = False, dry_run: bool = False, only: str = "") -> tuple[str, int]:
+    """Publish every profile that differs from the source — the mirror of `import --pull`.
+
+    Publishing one profile at a time is how a change gets forgotten. This measures all of them with
+    the same comparison `doctor` uses, publishes only the ones that differ, and says where it is
+    while it works.
+    """
+    source = load_source()
+    if not source.get("url"):
+        return ("no source declared — nothing to publish to\n"
+                "  declare one: htshare source <git-url>"), 2
+    root, error = ensure_clone(source)
+    if error:
+        return error, 1
+
+    wanted = [part.strip() for part in only.split(",") if part.strip()] if only else local_profiles()
+    unknown = [name for name in wanted if not (profiles_dir() / name).is_dir()]
+    if unknown:
+        return f"no such profile here: {', '.join(unknown)}", 2
+
+    rows = []
+    for name in wanted:
+        group = group_of(root, name)
+        if group is None:
+            rows.append({"name": name, "group": "", "state": "not in the source — needs --group",
+                         "action": "skip"})
+            continue
+        row = plan_for(root, group, name)
+        rows.append({"name": name, "group": group,
+                     "state": "in sync" if row["action"] == "skip" else row["where"],
+                     "action": row["action"]})
+    todo = [row for row in rows if row["action"] != "skip"]
+
+    width = max((len(row["name"]) for row in rows), default=8)
+    for row in rows:
+        mark = "=" if row["action"] == "skip" else "→"
+        print(f"  {mark} {row['group'] or '-':6s} {row['name']:{width}s}  {row['state']}",
+              flush=True)
+    if not todo:
+        print()
+        print("  nothing to publish: every profile matches the source")
+        return "", 0
+    if dry_run:
+        print()
+        print(f"  {len(todo)} would be published · {len(rows) - len(todo)} in sync — "
+              f"nothing was done")
+        return "", 0
+
+    print()
+    failed = 0
+    for index, row in enumerate(todo, start=1):
+        print(f"  [{index}/{len(todo)}] publishing {row['group']}/{row['name']} …", flush=True)
+        out = export_profile(row["name"], row["group"], [], [], "", True, False, assume_yes)
+        first = out.splitlines()[0] if out else "no output"
+        print(f"        {first}")
+        if out.startswith("REFUSED"):
+            failed += 1
+    print()
+    print(f"  {len(todo) - failed} of {len(todo)} published"
+          + (f" · {failed} refused" if failed else "")
+          + (f" · {len(rows) - len(todo)} skipped (in sync)" if len(rows) > len(todo) else ""))
+    return "", (1 if failed else 0)
 
 
 # ---------------------------------------------------------------- the tool itself
@@ -2108,6 +2201,10 @@ def dispatch(argv: list[str]) -> tuple[str, int]:
             return tool_only()
         return install(flag("--source"), flag("--branch"), flag("--token-env"), flag("--token"),
                        flag("--profiles"), "--no-tool" not in parts, "--yes" in parts)
+    if verb == "push":
+        if "--json" in parts:
+            return json.dumps({"todo": [], "note": "push --json is not implemented yet"}), 0
+        return push_all("--yes" in parts, "--dry-run" in parts, flag("--profiles"))
     if verb in {"update", "upgrade"}:
         return update_tool()
     if verb in {"local", "--local"}:
