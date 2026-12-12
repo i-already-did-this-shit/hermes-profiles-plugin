@@ -923,5 +923,27 @@ class ProfilesTest(unittest.TestCase):
         self.assertIn("extra here", text)
         self.assertEqual(code, 0)
 
+
+    def test_extras_and_a_kept_config_coexist_without_reading_as_differ(self):
+        self._source_with_two()
+        run_stream("status")
+        self._declare_more("config.yaml", "skills")
+        local = profiles.profiles_dir() / "alpha"
+        (local / "config.yaml").write_text("model: x\nplugins:\n  enabled:\n    - local\n")
+        (profiles.source_dir(profiles.load_source()) / "gsd" / "alpha" / "config.yaml").write_text(
+            "model: x\n")
+        extra = local / "skills" / "local-only-skill"
+        extra.mkdir(parents=True)
+        (extra / "SKILL.md").write_text("# mine\n")
+        run_stream("watch alpha")
+        row = profiles.plan_for(profiles.source_dir(profiles.load_source()), "gsd", "alpha")
+        self.assertFalse(row["real_change"], row)
+        self.assertTrue(row["explained"], row)
+        self.assertIn("config kept by hermes", row["where"])
+        self.assertIn("extra here", row["where"])
+        text, code = run_stream("watch check")
+        self.assertEqual(code, 0, text)
+        self.assertIn("config kept by hermes", text)
+
 if __name__ == "__main__":
     unittest.main()

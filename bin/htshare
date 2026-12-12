@@ -940,14 +940,18 @@ def watch_state(name: str, entry: dict) -> dict:
     state["local"] = (added, changed, removed)
     if not (added or changed or removed):
         return state
-    only_config = changed == 1 and not added and not removed and "config.yaml" in local \
-        and local.get("config.yaml") != source_now.get("config.yaml")
-    only_extras = bool(added) and not changed and not removed
-    if only_config or only_extras:
+    keep_config = "config.yaml" in local and "config.yaml" in source_now \
+        and local["config.yaml"] != source_now["config.yaml"]
+    real_changed = changed - (1 if keep_config else 0)
+    if not real_changed and not removed:
         # explained differences: hermes keeps config.yaml on update, and local skills the
         # distribution never carried are not something an import can fix
-        state["detail"] = ("config kept by hermes" if only_config
-                           else f"extra here ({added}) — not in the distribution")
+        bits = []
+        if keep_config:
+            bits.append("config kept by hermes")
+        if added:
+            bits.append(f"extra here ({added}) — not in the distribution")
+        state["detail"] = " + ".join(bits)
         return state
     state.update(differs=True,
                  detail=f"differs ({added}+ {changed}~ {removed}-)")
@@ -1807,6 +1811,8 @@ def state_json() -> dict:
             state = "config kept"
         elif row.get("only_extras"):
             state = "extra here"
+        elif row.get("explained"):
+            state = "kept/extra"          # config kept and extras together, nothing to sync
         else:
             state = "differs"
         memories = profiles_dir() / name / MEMORIES
@@ -1835,7 +1841,8 @@ def brief(strict: bool = False, as_json: bool = False) -> tuple[str, int]:
     profiles = data["profiles"]
     in_source = [row for row in profiles if row["group"]]
     counts = {state: sum(1 for row in in_source if row["state"] == state)
-              for state in ("in sync", "differs", "not here", "config kept", "extra here")}
+              for state in ("in sync", "differs", "not here", "config kept", "extra here",
+                            "kept/extra")}
     local_only = [row["name"] for row in profiles if not row["group"]]
     watch = load_watch()
     watched = len(watch.get("profiles") or {})
@@ -1848,8 +1855,8 @@ def brief(strict: bool = False, as_json: bool = False) -> tuple[str, int]:
          else f"home MISMATCH · bin dir {data['bin_dir']}"),
         f"profiles {len(profiles)} · in source {len(in_source)}: "
         f"{counts['in sync']} sync, {counts['differs']} differ, {counts['not here']} missing"
-        + (f" · {counts['config kept'] + counts['extra here']} kept/extra"
-           if counts["config kept"] or counts["extra here"] else "")
+        + (f" · {counts['config kept'] + counts['extra here'] + counts['kept/extra']} kept/extra"
+           if (counts["config kept"] or counts["extra here"] or counts["kept/extra"]) else "")
         + (f" · local-only {len(local_only)}" if local_only else ""),
         f"source {data['source']['url'] or 'none'} · {data['source']['branch']} · "
         f"token {data['source']['token']}",
@@ -1884,20 +1891,31 @@ def plan_for(root: Path, group: str, name: str) -> dict:
                 "added": [], "changed": [], "removed": []}
     names = base_entries(local, target)
     added, changed, removed = difference(local, target, names)
+    # config.yaml is kept by Hermes on every update, so a change to it alone is not a content
+    # difference — and it must not mask extras that happen to sit beside it.
+    keep_config = "config.yaml" in changed
+    real_changed = [path for path in changed if path != "config.yaml"]
     action = "skip" if not (added or changed or removed) else "update"
-    only_config = changed == ["config.yaml"] and not added and not removed
-    only_extras = bool(added) and not changed and not removed
+    real_change = bool(real_changed or removed)
     if action == "skip":
         where = "in sync"
-    elif only_config:
-        where = "config kept by hermes (update never overwrites it)"
-    elif only_extras:
-        where = f"extra here ({len(added)}) — not in the distribution"
+    elif real_change:
+        where = f"differs ({len(added)}+ {len(real_changed)}~ {len(removed)}-)"
+        if added and keep_config:
+            where += f" · extra here ({len(added)})"
     else:
-        where = f"differs ({len(added)}+ {len(changed)}~ {len(removed)}-)"
+        parts = []
+        if keep_config:
+            parts.append("config kept by hermes (update never overwrites it)")
+        if added:
+            parts.append(f"extra here ({len(added)}) — not in the distribution")
+        where = " + ".join(parts)
+    only_config = keep_config and not real_change and not added
+    only_extras = bool(added) and not real_change and not keep_config
     return {"name": name, "group": group, "where": where,
             "action": action, "added": added, "changed": changed, "removed": removed,
-            "only_config": only_config, "only_extras": only_extras}
+            "only_config": only_config, "only_extras": only_extras,
+            "explained": not real_change and action != "skip", "real_change": real_change}
 
 
 def status() -> tuple[str, int]:
@@ -1953,9 +1971,8 @@ def status() -> tuple[str, int]:
 
     rows = [plan_for(root, group, name) for group, name in published(root)]
     in_sync = [row for row in rows if row["action"] == "skip"]
-    explained = [row for row in rows if row.get("only_config") or row.get("only_extras")]
-    differ = [row for row in rows if row["action"] == "update"
-              and not (row.get("only_config") or row.get("only_extras"))]
+    explained = [row for row in rows if row.get("explained")]
+    differ = [row for row in rows if row["action"] == "update" and not row.get("explained")]
     missing = [row for row in rows if row["action"] == "install"]
     local_only = sorted(set(mine) - {row["name"] for row in rows})
     print(f"  in source  {len(rows)} profile(s) · {len(in_sync)} in sync · "
