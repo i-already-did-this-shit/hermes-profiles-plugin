@@ -86,9 +86,24 @@ def profiles_dir() -> Path:
 # ---------------------------------------------------------------- the source and its token
 
 
+def tool_home() -> Path:
+    """Everything this tool keeps on a machine, in one directory: sources, clone, watch, cache."""
+    return data_home() / PRODUCT
+
+
+def _first(new: Path, old: Path) -> Path:
+    """The new location if it exists, else the old one if that does, else the new one.
+
+    Reads stay working on a machine that has not migrated yet; nothing is guessed.
+    """
+    if new.exists():
+        return new
+    return old if old.exists() else new
+
+
 def source_path() -> Path:
-    """Declared source and token: ``<data home>/profiles-source.json``, mode 0600."""
-    return data_home() / "profiles-source.json"
+    """Declared source and token: ``<data home>/hermes-teamshare/source.json``, mode 0600."""
+    return _first(tool_home() / "source.json", data_home() / "profiles-source.json")
 
 
 def load_source() -> dict[str, str]:
@@ -110,7 +125,9 @@ def save_source(data: dict[str, str]) -> None:
 def source_dir(source: dict[str, str]) -> Path:
     """The clone of the source. Derived, so it cannot point anywhere else."""
     declared = str(source.get("dir") or "").strip()
-    return Path(declared).expanduser() if declared else data_home() / "profiles-repo"
+    if declared:
+        return Path(declared).expanduser()
+    return _first(tool_home() / "repo", data_home() / "profiles-repo")
 
 
 def gh_token() -> str:
@@ -840,8 +857,8 @@ def note_reconciled(name: str) -> str:
 
 
 def watch_path() -> Path:
-    """The watch list: `<data home>/profiles-watch.json`. Opt-in, and empty until someone turns it on."""
-    return data_home() / WATCH
+    """The watch list: `<data home>/hermes-teamshare/watch.json`. Opt-in, empty until turned on."""
+    return _first(tool_home() / "watch.json", data_home() / WATCH)
 
 
 def load_watch() -> dict:
@@ -1124,6 +1141,8 @@ HELP = (
     "  htshare local                      just this machine's profiles\n"
     "  htshare watch on|off|<profile>|check   opt-in drift alarm (needs a source)\n"
     "  htshare update                     pull this tool and refresh its installed copy\n"
+    "  htshare migrate [--dry-run]        bring source, clone, watch and cache under\n"
+    "                                     <data home>/hermes-teamshare/\n"
     "  htshare install [--tool-only]      place the command; --tool-only touches no profile\n"
     "  htshare install --source <git-url> declare the source and import what it holds\n"
     "  htshare install --profiles none    place the command without cloning or importing\n"
@@ -1527,7 +1546,7 @@ def on_path(directory: Path) -> bool:
 
 def tool_checkout() -> Path:
     """This tool's own git checkout, which is what `update` pulls."""
-    return data_home() / f"{PRODUCT}-tool"
+    return _first(tool_home() / "tool", data_home() / f"{PRODUCT}-tool")
 
 
 def self_install(directory: Path) -> tuple[bool, str]:
@@ -1584,6 +1603,45 @@ def update_tool() -> tuple[str, int]:
     measure_behind()
     moved = f"tool: {before} → {after}" if before != after else f"tool: {after} (current)"
     return f"{moved}\n  {refresh_self()}", 0
+
+
+def migrate(dry_run: bool = False) -> tuple[str, int]:
+    """Bring what this tool owns under one directory, without touching what it does not.
+
+    An install leaves pieces in whatever place each version chose. This moves them once, refuses
+    when the destination already exists (never overwrites), and its dry run says exactly what it
+    would do.
+    """
+    home = tool_home()
+    moves = [
+        (data_home() / "profiles-source.json", home / "source.json"),
+        (data_home() / WATCH, home / "watch.json"),
+        (data_home() / "profiles-repo", home / "repo"),
+        (data_home() / f"{PRODUCT}-tool", home / "tool"),
+    ]
+    existing = [(old, new) for old, new in moves if old.exists()]
+    if not existing:
+        return f"nothing to move — {home} is already the only place this tool writes", 0
+    clashes = [(old, new) for old, new in existing if new.exists()]
+    lines = [f"moving into {home}:"]
+    for old, new in existing:
+        lines.append(f"  {old.name:26s} → {new.relative_to(home.parent)}"
+                     + ("   REFUSED: already there" if new.exists() else ""))
+    if clashes:
+        lines.append("")
+        lines.append("  nothing was moved: a destination already exists. Remove or merge it first.")
+        return "\n".join(lines), 1
+    if dry_run:
+        lines.append("")
+        lines.append("  nothing was done (--dry-run)")
+        return "\n".join(lines), 0
+    home.mkdir(parents=True, exist_ok=True)
+    for old, new in existing:
+        new.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(old), str(new))
+    lines.append("")
+    lines.append(f"  moved {len(existing)} item(s). Check it: htshare status")
+    return "\n".join(lines), 0
 
 
 # ---------------------------------------------------------------- doctor
@@ -1691,7 +1749,7 @@ def doctor(strict: bool = False) -> tuple[str, int]:
 
 def update_cache_path() -> Path:
     """`<data home>/hermes-teamshare/update.json` — this tool's own directory, its own file."""
-    return data_home() / PRODUCT / "update.json"
+    return tool_home() / "update.json"
 
 
 def read_update_cache() -> dict:
@@ -2279,6 +2337,8 @@ def dispatch(argv: list[str]) -> tuple[str, int]:
         if "--json" in parts:
             return json.dumps(state_json(), indent=2, sort_keys=True), 0
         return status()
+    if verb in {"migrate", "tidy"}:
+        return migrate("--dry-run" in parts)
     if verb == "watch":
         return cmd_watch(parts)
     if verb in {"diff", "difference"}:

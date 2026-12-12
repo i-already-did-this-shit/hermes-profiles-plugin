@@ -945,5 +945,37 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertIn("config kept by hermes", text)
 
+
+    # --- one directory per tool, moved on purpose
+
+    def test_migrate_moves_into_the_tool_directory(self):
+        self._profile()
+        old_source = self.home / "profiles-source.json"
+        old_source.write_text('{"url": "https://example.invalid/x", "branch": "main"}')
+        old_watch = self.home / "profiles-watch.json"
+        old_watch.write_text('{"enabled": false, "profiles": {}}')
+        text, code = run_stream("migrate --dry-run")
+        self.assertEqual(code, 0)
+        self.assertTrue(old_source.exists())          # a rehearsal moves nothing
+        text, code = run_stream("migrate")
+        self.assertEqual(code, 0, text)
+        self.assertFalse(old_source.exists())
+        self.assertTrue((self.home / "hermes-teamshare" / "source.json").exists())
+        self.assertTrue((self.home / "hermes-teamshare" / "watch.json").exists())
+        self.assertEqual(profiles.load_source()["url"], "https://example.invalid/x")
+
+    def test_migrate_refuses_when_the_destination_exists(self):
+        (self.home / "hermes-teamshare").mkdir()
+        (self.home / "hermes-teamshare" / "source.json").write_text("{}")
+        (self.home / "profiles-source.json").write_text('{"url": "x"}')
+        text, code = run_stream("migrate")
+        self.assertEqual(code, 1)
+        self.assertIn("already there", text)
+        self.assertTrue((self.home / "profiles-source.json").exists())
+
+    def test_reads_fall_back_to_the_old_path_before_migrating(self):
+        (self.home / "profiles-source.json").write_text('{"url": "https://example.invalid/old"}')
+        self.assertEqual(profiles.load_source()["url"], "https://example.invalid/old")
+
 if __name__ == "__main__":
     unittest.main()
