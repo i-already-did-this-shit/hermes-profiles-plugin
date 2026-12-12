@@ -627,6 +627,9 @@ def export_profile(name: str, group: str, only: list[str], without: list[str],
     if code != 0:
         return git_error("push", out, token)
     fetch_branch(root, str(source.get("url")), branch, token)   # the push went by URL
+    note = note_reconciled(name)
+    if note:
+        lines.append(note)
     lines.append(f"  pushed to {source.get('url')} · branch {branch}")
     return "\n".join(lines)
 
@@ -741,6 +744,9 @@ def import_distribution(directory: Path, as_name: str, assume_yes: bool = False)
     missing = [p for p in ("SOUL.md", "config.yaml") if not (local / p).is_file()]
     if missing:
         lines.append(f"WARNING: the distribution carried no {', '.join(missing)}")
+    note = note_reconciled(name)
+    if note:
+        lines.append(note)
     lines.append(f"  use it: hermes -p {name} chat")
     return "\n".join(lines)
 
@@ -817,6 +823,179 @@ def import_from_source(wanted: str, as_name: str, assume_yes: bool = False,
     return "", (1 if failed else 0)
 
 
+# ---------------------------------------------------------------- watching a profile
+
+
+WATCH = "profiles-watch.json"
+
+
+def note_reconciled(name: str) -> str:
+    """After an export or an import, the sheet is clean again — move the baseline with it."""
+    data = load_watch()
+    if not data.get("enabled") or name not in data.get("profiles", {}):
+        return ""
+    set_baseline(data, name)
+    save_watch(data)
+    return f"  watch: baseline moved for '{name}'"
+
+
+def watch_path() -> Path:
+    """The watch list: `<data home>/profiles-watch.json`. Opt-in, and empty until someone turns it on."""
+    return data_home() / WATCH
+
+
+def load_watch() -> dict:
+    try:
+        data = json.loads(watch_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"enabled": False, "profiles": {}}
+    if not isinstance(data, dict):
+        return {"enabled": False, "profiles": {}}
+    data.setdefault("enabled", False)
+    if not isinstance(data.get("profiles"), dict):
+        data["profiles"] = {}
+    return data
+
+
+def save_watch(data: dict) -> None:
+    path = watch_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def local_fingerprint(name: str) -> dict[str, str]:
+    """What this profile holds right now — the thing a baseline is compared against."""
+    home = profiles_dir() / name
+    return fingerprint(home, owned(home)) if home.is_dir() else {}
+
+
+def source_fingerprint(name: str) -> tuple[dict[str, str], str]:
+    """(what the source holds for it, problem). Empty when it is not in the source."""
+    source = load_source()
+    if not source.get("url"):
+        return {}, "no source declared"
+    root, error = ensure_clone(source)
+    if error:
+        return {}, "the source clone is not readable"
+    group = group_of(root, name)
+    if group is None:
+        return {}, "not in the source"
+    target = distribution_dir(root, group, name)
+    return fingerprint(target, owned(target)), ""
+
+
+def moved(before: dict[str, str], after: dict[str, str]) -> tuple[int, int, int]:
+    added = len(set(after) - set(before))
+    removed = len(set(before) - set(after))
+    changed = len([path for path in set(before) & set(after) if before[path] != after[path]])
+    return added, changed, removed
+
+
+def set_baseline(data: dict, name: str) -> None:
+    """Record the state export/import just reconciled — the line drift is measured from."""
+    entry = data["profiles"].get(name) or {}
+    entry["baseline"] = local_fingerprint(name)
+    entry["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    data["profiles"][name] = entry
+
+
+def watch_state(name: str, entry: dict) -> dict:
+    """What changed since the baseline, and whether the source moved as well.
+
+    Telling someone to export just because the local copy differs would have them overwrite the
+    repository's newer content with an older profile. So the two movements are measured apart.
+    """
+    base = entry.get("baseline") or {}
+    now = local_fingerprint(name)
+    source_now, source_problem = source_fingerprint(name)
+    local_added, local_changed, local_removed = moved(base, now)
+    source_added, source_changed, source_removed = moved(base, source_now) if base else (0, 0, 0)
+    local_moved = bool(local_added or local_changed or local_removed)
+    source_moved = bool(source_added or source_changed or source_removed)
+    return {"name": name, "local": (local_added, local_changed, local_removed),
+            "source": (source_added, source_changed, source_removed),
+            "local_moved": local_moved, "source_moved": source_moved,
+            "source_problem": source_problem, "has_baseline": bool(base)}
+
+
+def watch_line(state: dict) -> str:
+    """One line per watched profile, with the move that makes sense — never a blind export."""
+    added, changed, removed = state["local"]
+    mine = (f"local changed ({added}+ {changed}~ {removed}-)" if state["local_moved"]
+            else "local unchanged")
+    if not state["has_baseline"]:
+        return f"  {state['name']}: no baseline yet — htshare watch {state['name']} again"
+    if state["local_moved"] and state["source_moved"]:
+        return (f"  {state['name']}: {mine}, and the source moved too — "
+                f"htshare diff {state['name']} before choosing")
+    if state["local_moved"]:
+        return (f"  {state['name']}: {mine} → publish it: "
+                f"htshare export {state['name']} --push")
+    if state["source_moved"]:
+        return f"  {state['name']}: the source moved → htshare import --pull {state['name']}"
+    return f"  {state['name']}: unchanged"
+
+
+def cmd_watch(parts: list[str]) -> tuple[str, int]:
+    """`htshare watch on|off|check|<profile>...` — the opt-in that makes drift visible."""
+    data = load_watch()
+    rest = [part for part in parts[1:] if not part.startswith("--")]
+    if not rest:
+        if not data["profiles"]:
+            state = "off" if not data["enabled"] else "on, watching nothing"
+            return (f"watch is {state}\n"
+                    f"  turn it on: htshare watch on\n"
+                    f"  then mark:  htshare watch <profile> [<profile>...]"), 0
+        lines = [f"watch is {'on' if data['enabled'] else 'off'} · "
+                 f"{len(data['profiles'])} profile(s) marked"]
+        for name in sorted(data["profiles"]):
+            lines.append(watch_line(watch_state(name, data["profiles"][name])))
+        return "\n".join(lines), 0
+
+    action = rest[0]
+    if action in {"on", "off"}:
+        data["enabled"] = action == "on"
+        save_watch(data)
+        return (f"watch is {action}" + ("" if action == "on" else " — the marks are kept")), 0
+    if action == "check":
+        if not data.get("enabled"):
+            return ("watch is off — nothing is being measured\n"
+                    "  turn it on: htshare watch on"), 0
+        if not data["profiles"]:
+            return "watch is on, watching nothing — htshare watch <profile>", 0
+        lines = []
+        drifted = 0
+        for name in sorted(data["profiles"]):
+            state = watch_state(name, data["profiles"][name])
+            if state["local_moved"]:
+                drifted += 1
+            lines.append(watch_line(state))
+        head = f"{len(data['profiles'])} watched · {drifted} with local changes"
+        return "\n".join([head, *lines]), (0 if not drifted else 1)
+    if "--none" in parts:
+        removed = [name for name in rest if name in data["profiles"]]
+        for name in removed:
+            data["profiles"].pop(name, None)
+        save_watch(data)
+        return (f"unmarked: {', '.join(removed)}" if removed
+                else "none of those were marked"), 0
+
+    unknown = [name for name in rest if not (profiles_dir() / name).is_dir()]
+    if unknown:
+        near = difflib.get_close_matches(unknown[0], local_profiles(), n=1)
+        hint = f" — did you mean '{near[0]}'?" if near else ""
+        return f"no such profile here: {', '.join(unknown)}{hint}", 2
+    if not data.get("enabled"):
+        data["enabled"] = True
+    for name in rest:
+        data["profiles"].setdefault(name, {})
+        if not data["profiles"][name].get("baseline"):
+            set_baseline(data, name)          # the state as it is now: drift is measured from here
+    save_watch(data)
+    return ("watching: " + ", ".join(rest)
+            + "\n  from now on: htshare watch check   ·   and bare `htshare` shows it when it drifts"), 0
+
+
 # ---------------------------------------------------------------- the command surface
 
 
@@ -871,7 +1050,13 @@ HELP = (
     "  memories: htshare import copies them, keeping what was there under\n"
     "  <profile>/backups/memories-<stamp>/. The rest is Hermes' own install/update.\n"
     "\n"
-    "READING A REFUSAL\n"
+    "WATCHING FOR DRIFT (opt-in)
+  htshare watch on && htshare watch gsd-phase-executor
+  From then on, `htshare watch check` says whether the profile changed here since the last export
+  or import — and it measures the source too, because "differs" can mean you changed it or the
+  repository did. It suggests an export only when the change is yours alone.
+
+READING A REFUSAL\n"
     "  The first line says what is wrong and, when it can, the closest name. Then the exact form\n"
     "  of the command. `git said:` quotes the remote — a permission, an expired token, a closed\n"
     "  repository. The token is never printed."
@@ -1368,6 +1553,12 @@ def status() -> tuple[str, int]:
           f"{len(differ)} differ · {len(missing)} not here")
     if local_only:
         print(f"  local only {', '.join(local_only)}")
+    watch = load_watch()
+    if watch.get("enabled") and watch.get("profiles"):
+        drift = [name for name in watch["profiles"]
+                 if watch_state(name, watch["profiles"][name])["local_moved"]]
+        print(f"  watch      {len(watch['profiles'])} marked · {len(drift)} changed"
+              + (f" — htshare watch check" if drift else ""))
     print()
     if differ or missing:
         print("  next       htshare import --pull --dry-run   what would change")
@@ -1583,6 +1774,8 @@ def dispatch(argv: list[str]) -> tuple[str, int]:
         return text, (1 if text.startswith("REFUSED") else 0)
     if verb == "status":
         return status()
+    if verb == "watch":
+        return cmd_watch(parts)
     if verb in {"diff", "difference"}:
         if not rest:
             return "which profile? htshare diff <profile>", 2

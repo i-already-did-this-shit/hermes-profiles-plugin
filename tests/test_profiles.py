@@ -603,5 +603,79 @@ class ProfilesTest(unittest.TestCase):
         plan = profiles.plan_for(root, "gsd", "beta")
         self.assertEqual(plan["action"], "install")
 
+
+    # --- watch: opt-in, and it never says "export" when the source is the one that moved
+
+    def test_watch_is_off_until_it_is_turned_on(self):
+        text, _ = run_stream("watch check")
+        self.assertIn("watch is off", text)
+        self.assertIn("htshare watch on", text)
+
+    def test_watching_a_profile_records_its_baseline(self):
+        self._source_with_two()
+        run_stream("status")
+        text, _ = run_stream("watch alpha")
+        self.assertIn("watching: alpha", text)
+        data = profiles.load_watch()
+        self.assertTrue(data["enabled"])
+        self.assertIn("alpha", data["profiles"])
+        self.assertTrue(data["profiles"]["alpha"]["baseline"])
+        text, code = run_stream("watch check")
+        self.assertIn("unchanged", text)
+        self.assertEqual(code, 0)
+
+    def test_a_local_edit_is_named_and_export_is_suggested(self):
+        self._source_with_two()
+        run_stream("status")
+        run_stream("watch alpha")
+        (profiles.profiles_dir() / "alpha" / "SOUL.md").write_text("# alpha, edited\n")
+        text, code = run_stream("watch check")
+        self.assertIn("local changed (0+ 1~ 0-)", text)
+        self.assertIn("htshare export alpha --push", text)
+        self.assertEqual(code, 1)
+
+    def test_a_source_edit_suggests_import_not_export(self):
+        self._source_with_two()
+        run_stream("status")
+        run_stream("watch alpha")
+        root = profiles.source_dir(profiles.load_source())
+        (root / "gsd" / "alpha" / "SOUL.md").write_text("# alpha, changed upstream\n")
+        text, _ = run_stream("watch check")
+        self.assertIn("the source moved", text)
+        self.assertIn("htshare import --pull alpha", text)
+        self.assertNotIn("export alpha --push", text)
+
+    def test_when_both_moved_it_refuses_to_choose(self):
+        self._source_with_two()
+        run_stream("status")
+        run_stream("watch alpha")
+        (profiles.profiles_dir() / "alpha" / "SOUL.md").write_text("# mine\n")
+        root = profiles.source_dir(profiles.load_source())
+        (root / "gsd" / "alpha" / "SOUL.md").write_text("# theirs\n")
+        text, _ = run_stream("watch check")
+        self.assertIn("before choosing", text)
+        self.assertIn("htshare diff alpha", text)
+
+    def test_a_reconciled_profile_goes_back_to_unchanged(self):
+        self._source_with_two()
+        run_stream("status")
+        run_stream("watch alpha")
+        (profiles.profiles_dir() / "alpha" / "SOUL.md").write_text("# mine\n")
+        # what a successful export does: the source now holds it too, and the baseline moves
+        root = profiles.source_dir(profiles.load_source())
+        (root / "gsd" / "alpha" / "SOUL.md").write_text("# mine\n")
+        data = profiles.load_watch()
+        profiles.set_baseline(data, "alpha")
+        profiles.save_watch(data)
+        text, _ = run_stream("watch check")
+        self.assertIn("unchanged", text)
+
+    def test_unmarking_keeps_the_switch_on(self):
+        self._source_with_two()
+        run_stream("watch alpha")
+        text, _ = run_stream("watch --none alpha")
+        self.assertIn("unmarked: alpha", text)
+        self.assertTrue(profiles.load_watch()["enabled"])
+
 if __name__ == "__main__":
     unittest.main()
