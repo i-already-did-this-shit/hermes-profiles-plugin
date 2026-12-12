@@ -1754,6 +1754,9 @@ def tool_only() -> tuple[str, int]:
     lines = [f"  hermes     {hermes_binary() or 'not found (the tool still installs)'}",
              f"  data home  {data_home()}",
              f"  profiles   {len(local_profiles())} here (untouched)"]
+    note = home_note()
+    if note:
+        lines.append(f"  {note}")
     ok, detail = self_install(bin_dir())
     lines.append(f"  tool       {detail}" if ok else f"  tool       NOT installed — {detail}")
     checkout = tool_checkout()
