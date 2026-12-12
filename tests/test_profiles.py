@@ -883,5 +883,45 @@ class ProfilesTest(unittest.TestCase):
         text, _ = run_stream("push --dry-run")
         self.assertIn("not in the source — needs --group", text)
 
+
+    # --- explained differences are not sync failures
+
+    def _declare_more(self, *entries):
+        """The manifest decides what travels: declare config.yaml and skills for these tests."""
+        root = profiles.source_dir(profiles.load_source())
+        for home in (profiles.profiles_dir() / "alpha", root / "gsd" / "alpha"):
+            (home / "distribution.yaml").write_text(
+                "name: alpha\nversion: 0.1.0\ndistribution_owned:\n"
+                + "".join(f"  - {entry}\n" for entry in ("SOUL.md", *entries)))
+
+    def test_a_config_only_difference_is_named_and_not_counted_as_differ(self):
+        self._source_with_two()
+        run_stream("status")
+        self._declare_more("config.yaml")
+        local = profiles.profiles_dir() / "alpha" / "config.yaml"
+        local.write_text("model: x\nplugins:\n  enabled:\n    - something-local\n")
+        root = profiles.source_dir(profiles.load_source())
+        (root / "gsd" / "alpha" / "config.yaml").write_text("model: x\n")
+        row = profiles.plan_for(root, "gsd", "alpha")
+        self.assertTrue(row["only_config"], row)
+        self.assertIn("config kept by hermes", row["where"])
+        text, _ = run_stream("status")
+        self.assertIn("kept/extra", text)
+
+    def test_extra_local_skills_are_named_and_do_not_raise_the_alarm(self):
+        self._source_with_two()
+        run_stream("status")
+        self._declare_more("skills")
+        run_stream("watch alpha")
+        extra = profiles.profiles_dir() / "alpha" / "skills" / "local-only-skill"
+        extra.mkdir(parents=True)
+        (extra / "SKILL.md").write_text("# mine\n")
+        row = profiles.plan_for(profiles.source_dir(profiles.load_source()), "gsd", "alpha")
+        self.assertTrue(row["only_extras"], row)
+        self.assertIn("extra here", row["where"])
+        text, code = run_stream("watch check")
+        self.assertIn("extra here", text)
+        self.assertEqual(code, 0)
+
 if __name__ == "__main__":
     unittest.main()

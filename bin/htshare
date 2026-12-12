@@ -940,6 +940,15 @@ def watch_state(name: str, entry: dict) -> dict:
     state["local"] = (added, changed, removed)
     if not (added or changed or removed):
         return state
+    only_config = changed == 1 and not added and not removed and "config.yaml" in local \
+        and local.get("config.yaml") != source_now.get("config.yaml")
+    only_extras = bool(added) and not changed and not removed
+    if only_config or only_extras:
+        # explained differences: hermes keeps config.yaml on update, and local skills the
+        # distribution never carried are not something an import can fix
+        state["detail"] = ("config kept by hermes" if only_config
+                           else f"extra here ({added}) — not in the distribution")
+        return state
     state.update(differs=True,
                  detail=f"differs ({added}+ {changed}~ {removed}-)")
     if base:
@@ -1648,10 +1657,8 @@ def doctor(strict: bool = False) -> tuple[str, int]:
         if not local.is_dir():
             print(f"  {group:6s} {name:{width}s}  not on this machine", flush=True)
             continue
-        target = distribution_dir(root, group, name)
-        added, changed, removed = difference(local, target, base_entries(local, target))
-        state = ("in sync" if not (added or changed or removed)
-                 else f"differs ({len(added)}+ {len(changed)}~ {len(removed)}-)")
+        row = plan_for(root, group, name)
+        state = row["where"]
         missing = [part for part in ("SOUL.md", "config.yaml") if not (local / part).is_file()]
         if missing:
             state += f" · missing {', '.join(missing)}"
@@ -1792,7 +1799,16 @@ def state_json() -> dict:
     seen = set()
     for group, name in published(root):
         row = plan_for(root, group, name)
-        state = {"skip": "in sync", "update": "differs", "install": "not here"}[row["action"]]
+        if row["action"] == "skip":
+            state = "in sync"
+        elif row["action"] == "install":
+            state = "not here"
+        elif row.get("only_config"):
+            state = "config kept"
+        elif row.get("only_extras"):
+            state = "extra here"
+        else:
+            state = "differs"
         memories = profiles_dir() / name / MEMORIES
         payload["profiles"].append({
             "name": name, "group": group, "state": state,
@@ -1819,7 +1835,7 @@ def brief(strict: bool = False, as_json: bool = False) -> tuple[str, int]:
     profiles = data["profiles"]
     in_source = [row for row in profiles if row["group"]]
     counts = {state: sum(1 for row in in_source if row["state"] == state)
-              for state in ("in sync", "differs", "not here")}
+              for state in ("in sync", "differs", "not here", "config kept", "extra here")}
     local_only = [row["name"] for row in profiles if not row["group"]]
     watch = load_watch()
     watched = len(watch.get("profiles") or {})
@@ -1832,6 +1848,8 @@ def brief(strict: bool = False, as_json: bool = False) -> tuple[str, int]:
          else f"home MISMATCH · bin dir {data['bin_dir']}"),
         f"profiles {len(profiles)} · in source {len(in_source)}: "
         f"{counts['in sync']} sync, {counts['differs']} differ, {counts['not here']} missing"
+        + (f" · {counts['config kept'] + counts['extra here']} kept/extra"
+           if counts["config kept"] or counts["extra here"] else "")
         + (f" · local-only {len(local_only)}" if local_only else ""),
         f"source {data['source']['url'] or 'none'} · {data['source']['branch']} · "
         f"token {data['source']['token']}",
@@ -1867,9 +1885,19 @@ def plan_for(root: Path, group: str, name: str) -> dict:
     names = base_entries(local, target)
     added, changed, removed = difference(local, target, names)
     action = "skip" if not (added or changed or removed) else "update"
-    return {"name": name, "group": group, "where": "in sync" if action == "skip"
-            else f"differs ({len(added)}+ {len(changed)}~ {len(removed)}-)",
-            "action": action, "added": added, "changed": changed, "removed": removed}
+    only_config = changed == ["config.yaml"] and not added and not removed
+    only_extras = bool(added) and not changed and not removed
+    if action == "skip":
+        where = "in sync"
+    elif only_config:
+        where = "config kept by hermes (update never overwrites it)"
+    elif only_extras:
+        where = f"extra here ({len(added)}) — not in the distribution"
+    else:
+        where = f"differs ({len(added)}+ {len(changed)}~ {len(removed)}-)"
+    return {"name": name, "group": group, "where": where,
+            "action": action, "added": added, "changed": changed, "removed": removed,
+            "only_config": only_config, "only_extras": only_extras}
 
 
 def status() -> tuple[str, int]:
@@ -1925,11 +1953,14 @@ def status() -> tuple[str, int]:
 
     rows = [plan_for(root, group, name) for group, name in published(root)]
     in_sync = [row for row in rows if row["action"] == "skip"]
-    differ = [row for row in rows if row["action"] == "update"]
+    explained = [row for row in rows if row.get("only_config") or row.get("only_extras")]
+    differ = [row for row in rows if row["action"] == "update"
+              and not (row.get("only_config") or row.get("only_extras"))]
     missing = [row for row in rows if row["action"] == "install"]
     local_only = sorted(set(mine) - {row["name"] for row in rows})
     print(f"  in source  {len(rows)} profile(s) · {len(in_sync)} in sync · "
-          f"{len(differ)} differ · {len(missing)} not here")
+          f"{len(differ)} differ · {len(missing)} not here"
+          + (f" · {len(explained)} kept/extra" if explained else ""))
     if local_only:
         print(f"  local only {', '.join(local_only)}")
 
