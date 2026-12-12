@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -756,6 +757,80 @@ class ProfilesTest(unittest.TestCase):
         if Path.home() != Path(self.home / "elsewhere"):
             self.assertIn("HOME is", note)
             self.assertIn("the data home is", note)
+
+
+    # --- freshness of the binary itself, and a shape a program can read
+
+    def _cache(self, behind=2):
+        profiles.write_update_cache({"checked_at": time.time(), "branch": "main",
+                                     "running": "aaaa111", "remote": "bbbb222",
+                                     "behind": behind})
+
+    def test_the_cache_lives_in_this_tools_own_directory(self):
+        self.assertEqual(profiles.update_cache_path(),
+                         self.home / "hermes-teamshare" / "update.json")
+        self._cache(2)
+        data = profiles.read_update_cache()
+        self.assertEqual(set(data), {"checked_at", "branch", "running", "remote", "behind"})
+        self.assertEqual(data["behind"], 2)
+
+    def test_a_stale_binary_says_so_on_any_read(self):
+        self._cache(2)
+        said = profiles.update_notice()
+        self.assertIn("note: htshare aaaa111 is 2 commit(s) behind origin/main", said)
+        self.assertIn("htshare update", said)
+
+    def test_no_measurement_means_no_noise(self):
+        self.assertEqual(profiles.update_notice(), "")
+
+    def test_brief_is_short_fixed_and_deterministic(self):
+        self._source_with_two()
+        text, code = run_stream("brief")
+        self.assertEqual(code, 0)
+        lines = text.strip().splitlines()
+        self.assertLessEqual(len(lines), 10, text)
+        self.assertTrue(lines[0].startswith("htshare "), lines[0])
+        for prefix in ("profiles ", "source ", "watch ", "next "):
+            self.assertTrue(any(line.startswith(prefix) for line in lines), (prefix, text))
+
+    def test_brief_strict_fails_when_the_binary_is_behind(self):
+        self._source_with_two()
+        self._cache(3)
+        text, code = run_stream("brief --strict")
+        self.assertIn("behind 3", text)
+        self.assertEqual(code, 1)
+        text, code = run_stream("brief")
+        self.assertEqual(code, 0)
+
+    def test_status_json_is_fields_not_prose(self):
+        self._source_with_two()
+        text, code = run_stream("status --json")
+        self.assertEqual(code, 0)
+        data = json.loads(text)
+        self.assertIn("rev", data["tool"])
+        self.assertIn("on_path", data["tool"])
+        self.assertEqual(data["source"]["branch"], "main")
+        self.assertIn(data["source"]["token"], {"gh", "none", "stored"})
+        states = {row["name"]: row["state"] for row in data["profiles"]}
+        self.assertEqual(states["alpha"], "in sync")
+        self.assertEqual(states["beta"], "not here")
+        self.assertTrue(data["next"])
+
+    def test_doctor_strict_turns_behind_into_a_gate(self):
+        self._source_with_two()
+        run_stream("status")                      # the clone is made on first use
+        # a profile with nothing missing, so the only possible problem is being behind
+        root = profiles.source_dir(profiles.load_source())
+        for home in (profiles.profiles_dir() / "alpha", root / "gsd" / "alpha"):
+            (home / "config.yaml").write_text("model: x\n")
+        self._cache(1)
+        with mock.patch.object(profiles, "measure_behind", return_value=None):
+            _, code = profiles.dispatch(["doctor", "--strict"])
+        self.assertEqual(code, 1)
+        with mock.patch.object(profiles, "measure_behind", return_value=None):
+            self._cache(0)
+            _, code = profiles.dispatch(["doctor", "--strict"])
+        self.assertEqual(code, 0)
 
 if __name__ == "__main__":
     unittest.main()
