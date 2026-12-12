@@ -1121,15 +1121,15 @@ HELP = (
     "  watch cannot work: there is nothing to compare against, and it says so instead of pretending.\n"
     "  While anything watched is out of sync, a line follows every htshare command.\n"
     "\n"
-    "FOR A PROGRAM
-  htshare brief        six fixed lines, no prose: revision, how far behind, profiles by state,
-                       source and token kind, watch, next command. --json for fields instead of
-                       lines, --strict to fail when this binary is behind.
-  status/doctor/check/show also take --json.
-  Freshness is measured by `update` and `doctor` and kept in <data home>/hermes-teamshare/
-  update.json; reads repeat it and never touch the network.
-
-READING A REFUSAL\n"
+    "FOR A PROGRAM\n"
+    "  htshare brief        six fixed lines, no prose: revision, how far behind, profiles by\n"
+    "                       state, source and token kind, watch, next command. --json for fields\n"
+    "                       instead of lines, --strict to fail when this binary is behind.\n"
+    "  status/doctor/check/show also take --json.\n"
+    "  Freshness is measured by `update` and `doctor` and kept in <data home>/hermes-teamshare/\n"
+    "  update.json; reads repeat it and never touch the network.\n"
+    "\n"
+    "READING A REFUSAL\n"
     "  The first line says what is wrong and, when it can, the closest name. Then the exact form\n"
     "  of the command. `git said:` quotes the remote — a permission, an expired token, a closed\n"
     "  repository. The token is never printed."
