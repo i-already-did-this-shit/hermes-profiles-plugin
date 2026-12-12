@@ -12,7 +12,7 @@ and inspecting a machine belongs. Inside a profile, nothing of it runs.
 
 ```bash
 git clone https://github.com/i-already-did-this-shit/hermes-teamshare
-cd htshare-plugin
+cd hermes-teamshare
 ./bin/htshare install --source <git-url> [--branch main]
 ```
 

@@ -1073,6 +1073,22 @@ HELP = (
     "SOUL.md, config.yaml, skills/, cron/jobs.json, hooks/, agents/) plus memories/ — which the\n"
     "installer refuses to touch and this tool places after it runs.\n"
     "\n"
+    "COMMANDS\n"
+    "  htshare                            status: this machine, the source, and the next command\n"
+    "  htshare doctor                     per profile: in sync, differs, missing, memories\n"
+    "  htshare source <git-url>|off       where exports go and imports come from\n"
+    "  htshare export <p> [--push]        write one profile to a directory, or to the source\n"
+    "  htshare import <dir> | --pull [<p>] [--dry-run] [--yes]\n"
+    "  htshare diff <profile>             the files behind a 'differs'\n"
+    "  htshare check                      is the clone behind the source?\n"
+    "  htshare local                      just this machine's profiles\n"
+    "  htshare watch on|off|<profile>|check   opt-in drift alarm (needs a source)\n"
+    "  htshare update                     pull this tool and refresh its installed copy\n"
+    "  htshare install [--tool-only]      place the command; --tool-only touches no profile\n"
+    "  htshare install --source <git-url> declare the source and import what it holds\n"
+    "  htshare install --profiles none    place the command without cloning or importing\n"
+    "  htshare help                       this page\n"
+    "\n"
     "USING IT\n"
     "  htshare export gsd-phase-executor --to ~/bundles   one profile, a directory\n"
     "  htshare export gsd-phase-executor --push           into the declared source\n"
@@ -1375,6 +1391,14 @@ def bin_dir() -> Path:
     return Path.home() / ".local" / "bin"
 
 
+def home_note() -> str:
+    """Said out loud when the shell's HOME is not the data home: that is what decides bin_dir()."""
+    if Path.home().resolve() == data_home().resolve():
+        return ""
+    return (f"note: HOME is {Path.home()}, the data home is {data_home()} — the command installs "
+            f"under {bin_dir()}")
+
+
 def on_path(directory: Path) -> bool:
     target = os.path.realpath(directory)
     return any(entry and os.path.realpath(Path(entry).expanduser()) == target
@@ -1468,13 +1492,22 @@ def doctor() -> tuple[str, int]:
     print(f"  profiles     {len(mine)} in {profiles_dir()}")
     installed = bin_dir() / TOOL
     where = "on PATH" if on_path(bin_dir()) else "NOT on PATH"
-    print(f"  this tool    {installed} "
+    print(f"  tool         {installed} "
           f"({'installed' if installed.exists() else 'not installed'} · {where})")
+    checkout = tool_checkout()
+    if (checkout / ".git").is_dir():
+        print(f"  tool clone   {checkout} "
+              f"({run_git(['rev-parse', '--short', 'HEAD'], checkout)[1].strip()})")
+    else:
+        print(f"  tool clone   {checkout} (missing — htshare install --tool-only)")
+    note = home_note()
+    if note:
+        print(f"  {note}")
     if root and (root / ".git").is_dir():
         rev = run_git(["rev-parse", "--short", "HEAD"], root)[1].strip()
-        print(f"  checkout     {root} ({rev})")
+        print(f"  source clone {root} ({rev})")
     else:
-        print(f"  checkout     {root or '—'} (not cloned yet)")
+        print(f"  source clone {root or '—'} (not cloned yet)")
 
     if not source.get("url"):
         print()
@@ -1578,6 +1611,9 @@ def status() -> tuple[str, int]:
     print(f"  hermes     {hermes_binary() or 'NOT FOUND — set HERMES_BIN or fix PATH'}")
     print(f"  tool       {installed} ({here}"
           + ("" if on_path(bin_dir()) else ", not on PATH") + ")")
+    note = home_note()
+    if note:
+        print(f"  {note}")
     print(f"  profiles   {len(mine)} here · {profiles_dir()}")
 
     if not source.get("url"):
@@ -1709,6 +1745,32 @@ def show_plan(rows: list[dict], dry_run: bool) -> None:
 _WIZARD_FLAGS: list[str] = []
 
 
+def tool_only() -> tuple[str, int]:
+    """Place the command and keep a checkout for updates. No source, no profile, no token.
+
+    A machine that already holds its profiles needs exactly this, and asking it for read access to
+    a private repository to install a command is asking for the wrong thing.
+    """
+    lines = [f"  hermes     {hermes_binary() or 'not found (the tool still installs)'}",
+             f"  data home  {data_home()}",
+             f"  profiles   {len(local_profiles())} here (untouched)"]
+    ok, detail = self_install(bin_dir())
+    lines.append(f"  tool       {detail}" if ok else f"  tool       NOT installed — {detail}")
+    checkout = tool_checkout()
+    if not (checkout / ".git").is_dir():
+        checkout.parent.mkdir(parents=True, exist_ok=True)
+        code, out = run_git(["clone", TOOL_REPO, str(checkout)], checkout.parent)
+        lines.append(f"  checkout   {checkout}" if code == 0
+                     else f"  checkout   not cloned — {(out.splitlines() or ['-'])[-1]}")
+    else:
+        lines.append(f"  checkout   {checkout} (already there)")
+    if not ok:
+        return "\n".join(lines), 1
+    lines.append("")
+    lines.append("  next       htshare source <git-url>   ·   htshare import --pull")
+    return "\n".join(lines), 0
+
+
 def install(source_url: str, branch: str, token_env: str, token: str, wanted: str,
             tool_too: bool, assume_yes: bool = False) -> tuple[str, int]:
     _WIZARD_FLAGS[:] = ["--yes"] if assume_yes else []
@@ -1744,6 +1806,21 @@ def install(source_url: str, branch: str, token_env: str, token: str, wanted: st
                   "  declare one: htshare install --source <git-url> [--branch main]",
                   "  or just:     htshare source <git-url>"]
         return "\n".join(lines), 2
+
+    if wanted == "none":
+        # nothing is imported, so nothing is cloned: a private source without a token must not
+        # stand between a person and the command they asked for
+        lines.append("  source       declared; not cloned — --profiles none imports nothing")
+        if tool_too:
+            ok, detail = self_install(bin_dir())
+            lines.append(f"  tool         {detail}" if ok else f"  tool         NOT installed — {detail}")
+            checkout = tool_checkout()
+            if not (checkout / ".git").is_dir():
+                checkout.parent.mkdir(parents=True, exist_ok=True)
+                code, out = run_git(["clone", TOOL_REPO, str(checkout)], checkout.parent)
+                lines.append(f"  checkout     {checkout}" if code == 0
+                             else f"  checkout     not cloned — {(out.splitlines() or ['-'])[-1]}")
+        return "\n".join(lines), 0
 
     root, error = ensure_clone(source)
     if error:
@@ -1817,6 +1894,8 @@ def dispatch(argv: list[str]) -> tuple[str, int]:
     parts = list(argv)
     if not parts:
         return status()
+    if any(part in {"--help", "-h"} for part in parts) or parts[0] in {"help", "?"}:
+        return HELP, 0
     verb, rest = parts[0], parts[1:]
 
     if verb in {"help", "-h", "--help", "?"}:
@@ -1829,6 +1908,8 @@ def dispatch(argv: list[str]) -> tuple[str, int]:
         return value
 
     if verb in {"install", "setup"}:
+        if "--tool-only" in parts:
+            return tool_only()
         return install(flag("--source"), flag("--branch"), flag("--token-env"), flag("--token"),
                        flag("--profiles"), "--no-tool" not in parts, "--yes" in parts)
     if verb in {"update", "upgrade"}:

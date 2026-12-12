@@ -457,7 +457,8 @@ class ProfilesTest(unittest.TestCase):
             text, code = profiles.install(str(repo), "", "", "", "none", True)
         self.assertEqual(calls, [])
         self.assertEqual(code, 0)
-        self.assertIn("nothing was imported", text)
+        self.assertIn("imports nothing", text)
+        self.assertIn("not cloned", text)
 
     def test_install_lists_what_the_source_holds_when_the_name_is_wrong(self):
         repo = self._repo_with_one_distribution()
@@ -708,6 +709,53 @@ class ProfilesTest(unittest.TestCase):
         named, _ = run_stream("status")
         self.assertEqual(bare.split("\n")[0], named.split("\n")[0])
         self.assertIn("in source", bare)
+
+
+    # --- the installer that does not assume an empty machine
+
+    def test_help_never_executes_the_verb(self):
+        text, code = profiles.dispatch(["install", "--help"])
+        self.assertEqual(code, 0)
+        self.assertIn("htshare install", text)
+        self.assertFalse(profiles.source_path().exists())
+        text, code = profiles.dispatch(["--help"])
+        self.assertEqual(code, 0)
+
+    def test_tool_only_places_the_command_and_touches_nothing_else(self):
+        self._profile()
+        before = profiles.source_path()
+        with mock.patch.object(profiles, "self_install", return_value=(True, "/bins/htshare")), \
+             mock.patch.object(profiles, "tool_checkout", return_value=self.home / "tool"), \
+             mock.patch.object(profiles, "run_git", return_value=(0, "")):
+            text, code = profiles.dispatch(["install", "--tool-only"])
+        self.assertEqual(code, 0)
+        self.assertIn("untouched", text)
+        self.assertIn("/bins/htshare", text)
+        self.assertFalse(before.exists())
+
+    def test_tool_only_needs_no_hermes_and_no_source(self):
+        with mock.patch.object(profiles, "hermes_binary", return_value=""), \
+             mock.patch.object(profiles, "self_install", return_value=(True, "x")), \
+             mock.patch.object(profiles, "tool_checkout", return_value=self.home / "tool"), \
+             mock.patch.object(profiles, "run_git", return_value=(0, "")):
+            text, code = profiles.dispatch(["install", "--tool-only"])
+        self.assertEqual(code, 0)
+        self.assertIn("not found (the tool still installs)", text)
+
+    def test_doctor_names_which_checkout_is_which(self):
+        self._source_with_two()
+        text, _ = self._doctor()
+        self.assertIn("tool clone", text)
+        self.assertIn("source clone", text)
+        self.assertNotIn("  checkout ", text)
+
+    def test_a_home_that_is_not_the_data_home_is_said_out_loud(self):
+        os.environ["HERMES_REAL_HOME"] = str(self.home / "elsewhere")
+        (self.home / "elsewhere").mkdir(exist_ok=True)
+        note = profiles.home_note()
+        if Path.home() != Path(self.home / "elsewhere"):
+            self.assertIn("HOME is", note)
+            self.assertIn("the data home is", note)
 
 if __name__ == "__main__":
     unittest.main()
