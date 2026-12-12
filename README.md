@@ -1,6 +1,6 @@
-# hermes-profiles
+# hermes-teamshare
 
-Move Hermes profiles between machines through a git source you declare. A profile travels as a
+Move Hermes **teams** between machines through a git source you declare. A profile travels as a
 **distribution** — the shape Hermes' own installer reads (`distribution.yaml`, `SOUL.md`,
 `config.yaml`, `skills/`, `cron/jobs.json`, `hooks/`, `agents/`) — **plus `memories/`**, which that
 installer refuses to touch and this tool places after it runs, keeping a backup of what was there.
@@ -11,14 +11,14 @@ and inspecting a machine belongs. Inside a profile, nothing of it runs.
 ## Install
 
 ```bash
-git clone https://github.com/i-already-did-this-shit/hermes-profiles-plugin
-cd hermes-profiles-plugin
-./bin/hermes-profiles install --source <git-url> [--branch main]
+git clone https://github.com/i-already-did-this-shit/hermes-teamshare
+cd htshare-plugin
+./bin/htshare install --source <git-url> [--branch main]
 ```
 
 That finds `hermes`, registers the source, imports every profile it holds, copies the command to
 where CLIs live on this OS (`$XDG_BIN_HOME`, else `~/.local/bin`, else `%LOCALAPPDATA%\Programs\` on
-Windows), and clones this tool into `<data home>/hermes-profiles-tool` so `update` can move it.
+Windows), and clones this tool into `<data home>/htshare-tool` so `update` can move it.
 
 `--profiles a,b` imports only those; `--token-env NAME` / `--token VALUE` declare how the source
 authenticates; `--no-tool` leaves the installed copy alone.
@@ -26,20 +26,20 @@ authenticates; `--no-tool` leaves the installed copy alone.
 ## Commands
 
 ```
-hermes-profiles                      what the source holds, and what differs here
-hermes-profiles doctor               per profile: in sync, differs, missing, memories
-hermes-profiles source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VAL>] | off]
-hermes-profiles export <profile> [--group <g>] [--only a,b] [--without c] [--to <dir> | --push]
-hermes-profiles import <dir> [--as <name>]
-hermes-profiles import --pull [<profile>] [--as <name>]     no name: every profile in the source
-hermes-profiles show <profile>
-hermes-profiles check                is the clone behind the source?
-hermes-profiles local                just this machine's profiles
-hermes-profiles update               pull this tool and refresh the installed copy
-hermes-profiles help
+htshare                      what the source holds, and what differs here
+htshare doctor               per profile: in sync, differs, missing, memories
+htshare source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VAL>] | off]
+htshare export <profile> [--group <g>] [--only a,b] [--without c] [--to <dir> | --push]
+htshare import <dir> [--as <name>]
+htshare import --pull [<profile>] [--as <name>]     no name: every profile in the source
+htshare show <profile>
+htshare check                is the clone behind the source?
+htshare local                just this machine's profiles
+htshare update               pull this tool and refresh the installed copy
+htshare help
 ```
 
-Bare `hermes-profiles` is the status view: what the source holds, what differs, what is missing.
+Bare `htshare` is the status view: what the source holds, what differs, what is missing.
 
 ## The token
 

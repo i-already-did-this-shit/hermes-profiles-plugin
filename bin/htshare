@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""hermes-profiles: move Hermes profiles between machines through a source you declare.
+"""hermes-teamshare (htshare): move Hermes profiles between machines through a source you declare.
 
 A profile travels as a distribution — the shape Hermes' own installer reads: `distribution.yaml`
 at the root, then `SOUL.md`, `config.yaml`, `skills/`, `cron/jobs.json`, `hooks/`, `agents/` — plus
 `memories/`, which the installer refuses to touch and this tool places after it runs.
 
-    hermes-profiles                      what the source holds, and what differs here
-    hermes-profiles source <git-url>     where profiles come from and go to
-    hermes-profiles export <profile>     write it to a directory, or --push it to the source
-    hermes-profiles import <dir>         install it here, memories included
-    hermes-profiles import --pull <name> pull the source, then install that profile
-    hermes-profiles install              first run: find Hermes, declare the source, import
-    hermes-profiles doctor               what each profile has, and what is broken
-    hermes-profiles update               move this tool forward
+    htshare                      what the source holds, and what differs here
+    htshare source <git-url>     where profiles come from and go to
+    htshare export <profile>     write it to a directory, or --push it to the source
+    htshare import <dir>         install it here, memories included
+    htshare import --pull <name> pull the source, then install that profile
+    htshare install              first run: find Hermes, declare the source, import
+    htshare doctor               what each profile has, and what is broken
+    htshare update               move this tool forward
 
 The token is the caller's: a named environment variable, a stored one, or a signed-in `gh`.
 """
@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-DIST_NAME = "hermes-profiles"
+DIST_NAME = "htshare"
 SENTINEL = "distribution.yaml"
 
 FILES = ("SOUL.md", "config.yaml", "mcp.json")
@@ -180,7 +180,7 @@ def run_git(args: list[str], cwd: Path, timeout: int = GIT_TIMEOUT) -> tuple[int
 
 def ensure_identity(directory: Path) -> None:
     """Commits need an author. Keep the machine's, and fall back to a neutral one for the clone."""
-    for key, value in (("user.name", "hermes-profiles"), ("user.email", "profiles@localhost")):
+    for key, value in (("user.name", "htshare"), ("user.email", "profiles@localhost")):
         code, out = run_git(["config", key], directory)
         if code != 0 or not out.strip():
             run_git(["config", key, value], directory)
@@ -204,8 +204,8 @@ def ensure_clone(source: dict[str, str]) -> tuple[Path, str]:
     url = str(source.get("url") or "").strip()
     if not url:
         return Path("."), ("no source declared\n"
-                           "  declare one: hermes-profiles source <git-url>\n"
-                           "  or export to a directory: hermes-profiles export <profile> --to <dir>")
+                           "  declare one: htshare source <git-url>\n"
+                           "  or export to a directory: htshare export <profile> --to <dir>")
     directory = source_dir(source)
     branch = str(source.get("branch") or DEFAULT_BRANCH).strip() or DEFAULT_BRANCH
     if (directory / ".git").is_dir():
@@ -447,22 +447,22 @@ def export_profile(name: str, group: str, only: list[str], without: list[str],
     if not home.is_dir():
         near = difflib.get_close_matches(name, local_profiles(), n=3)
         hints = [f"did you mean '{near[0]}'?"] if near else []
-        hints.append("see what this machine has: hermes-profiles --local")
+        hints.append("see what this machine has: htshare --local")
         return say(f"no profile called '{name}' in {profiles_dir()}", *hints)
 
     if push:
         source = load_source()
         if not source.get("url"):
             return say("no source declared",
-                       "declare one: hermes-profiles source <git-url> [--branch main]",
-                       f"or export to a directory: hermes-profiles export {name} --to <dir>")
+                       "declare one: htshare source <git-url> [--branch main]",
+                       f"or export to a directory: htshare export {name} --to <dir>")
         root, error = ensure_clone(source)
         if error:
             return "REFUSED — " + error
     else:
         if not to:
             return wrong("export", "where? give --to <dir>, or declare a source with "
-                                   "hermes-profiles source <url> and use --push")
+                                   "htshare source <url> and use --push")
         root = Path(to).expanduser()
 
     if push:
@@ -471,7 +471,7 @@ def export_profile(name: str, group: str, only: list[str], without: list[str],
             known = sorted({g for g, _ in published(root)})
             return say(f"'{name}' is not in the source yet, so it needs a group",
                        f"groups there: {', '.join(known) if known else '(none yet)'}",
-                       f"publish it: hermes-profiles export {name} --group {known[0] if known else 'gsd'}")
+                       f"publish it: htshare export {name} --group {known[0] if known else 'gsd'}")
         target = root / group / name
     else:
         # a directory export is just this profile, unless the caller asked for a group
@@ -495,7 +495,7 @@ def export_profile(name: str, group: str, only: list[str], without: list[str],
     if not names:
         return say(f"nothing of '{name}' matches what you asked to export",
                    f"it holds: {', '.join(owned_now)}",
-                   f"try: hermes-profiles export {name} --only {owned_now[0]}")
+                   f"try: htshare export {name} --only {owned_now[0]}")
 
     leaked = secrets_in(home / MEMORIES) if MEMORIES in names else []
     if leaked:
@@ -558,7 +558,7 @@ def export_profile(name: str, group: str, only: list[str], without: list[str],
                          f"manifest too, so an update will not bring it back")
     if not push:
         lines.append(f"  exported to {target}")
-        lines.append(f"  import it anywhere with: hermes-profiles import {target}")
+        lines.append(f"  import it anywhere with: htshare import {target}")
         return "\n".join(lines)
 
     source = load_source()
@@ -641,7 +641,7 @@ def import_distribution(directory: Path, as_name: str) -> str:
             names = sorted(p.name for p in parent.iterdir() if (p / SENTINEL).is_file())
             near = f"\n  distributions in {parent}: {', '.join(names) or '(none)'}"
         return (f"REFUSED — {directory} is not a distribution: no {SENTINEL} inside{near}\n"
-                f"  make one with: hermes-profiles export <profile> --to <dir>")
+                f"  make one with: htshare export <profile> --to <dir>")
 
     name = as_name or declared_name(directory) or directory.name
     local = profiles_dir() / name
@@ -751,24 +751,24 @@ def import_from_source(wanted: str, as_name: str) -> str:
 
 USAGE = (
     "profiles — move Hermes profiles between machines\n"
-    "  hermes-profiles                            what the source holds, and what differs here\n"
-    "  hermes-profiles --local                    just this machine's profiles\n"
-    "  hermes-profiles show <profile>             what it carries, part by part\n"
-    "  hermes-profiles check                      is the clone behind the source?\n"
-    "  hermes-profiles source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VALUE>] | off]\n"
-    "  hermes-profiles export <profile> [--group <g>] [--only a,b] [--without c] [--to <dir> | --push]\n"
-    "  hermes-profiles import <dir> [--as <name>]\n"
-    "  hermes-profiles import --pull [<profile>]  [--as <name>]   no name: every profile in the source\n"
-    "  hermes-profiles help"
+    "  htshare                            what the source holds, and what differs here\n"
+    "  htshare --local                    just this machine's profiles\n"
+    "  htshare show <profile>             what it carries, part by part\n"
+    "  htshare check                      is the clone behind the source?\n"
+    "  htshare source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VALUE>] | off]\n"
+    "  htshare export <profile> [--group <g>] [--only a,b] [--without c] [--to <dir> | --push]\n"
+    "  htshare import <dir> [--as <name>]\n"
+    "  htshare import --pull [<profile>]  [--as <name>]   no name: every profile in the source\n"
+    "  htshare help"
 )
 
 VERB_USAGE = {
-    "show": "hermes-profiles show <profile>",
-    "check": "hermes-profiles check          ·  is the clone behind the source?",
-    "source": "hermes-profiles source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VAL>] | off]",
-    "export": "hermes-profiles export <profile> [--group <g>] [--only a,b] [--without c] "
+    "show": "htshare show <profile>",
+    "check": "htshare check          ·  is the clone behind the source?",
+    "source": "htshare source [<git-url> [--branch <name>] [--token-env <NAME> | --token <VAL>] | off]",
+    "export": "htshare export <profile> [--group <g>] [--only a,b] [--without c] "
               "[--to <dir> | --push]",
-    "import": "hermes-profiles import <dir> [--as <name>]  ·  hermes-profiles import --pull [<profile>] "
+    "import": "htshare import <dir> [--as <name>]  ·  htshare import --pull [<profile>] "
               "(no name: all)",
 }
 
@@ -778,13 +778,13 @@ HELP = (
     "installer refuses to touch and this tool places after it runs.\n"
     "\n"
     "USING IT\n"
-    "  hermes-profiles export gsd-phase-executor --to ~/bundles   one profile, a directory\n"
-    "  hermes-profiles export gsd-phase-executor --push           into the declared source\n"
-    "  hermes-profiles import ~/bundles/gsd-phase-executor        install it here\n"
-    "  hermes-profiles import --pull gsd-phase-executor           clone/pull, then install\n"
+    "  htshare export gsd-phase-executor --to ~/bundles   one profile, a directory\n"
+    "  htshare export gsd-phase-executor --push           into the declared source\n"
+    "  htshare import ~/bundles/gsd-phase-executor        install it here\n"
+    "  htshare import --pull gsd-phase-executor           clone/pull, then install\n"
     "\n"
     "WHERE IT GOES\n"
-    "  hermes-profiles source <git-url> [--branch main]     where exports go and imports come from\n"
+    "  htshare source <git-url> [--branch main]     where exports go and imports come from\n"
     "  --token-env <NAME>   the name of an environment variable holding the token\n"
     "  --token <VALUE>      the token itself, stored in profiles-source.json (0600)\n"
     "  with neither, a signed-in `gh` is used; with no gh, git's own credential.\n"
@@ -796,7 +796,7 @@ HELP = (
     "  credentials — and an export refuses a memory file that carries one.\n"
     "\n"
     "WHAT DOES NOT COME BACK ON ITS OWN\n"
-    "  memories: hermes-profiles import copies them, keeping what was there under\n"
+    "  memories: htshare import copies them, keeping what was there under\n"
     "  <profile>/backups/memories-<stamp>/. The rest is Hermes' own install/update.\n"
     "\n"
     "READING A REFUSAL\n"
@@ -808,8 +808,8 @@ HELP = (
 
 def wrong(verb: str, problem: str) -> str:
     """A command called wrong: what is wrong, the exact form, and where to read more."""
-    usage = VERB_USAGE.get(verb) or "hermes-profiles help"
-    return f"{problem}\n  usage: {usage}\n  → hermes-profiles help"
+    usage = VERB_USAGE.get(verb) or "htshare help"
+    return f"{problem}\n  usage: {usage}\n  → htshare help"
 
 
 def say(problem: str, *hints: str) -> str:
@@ -832,7 +832,7 @@ def check_source() -> str:
     source = load_source()
     if not source.get("url"):
         return say("no source declared",
-                   "set it: hermes-profiles source https://github.com/<owner>/<repo> [--branch main]")
+                   "set it: htshare source https://github.com/<owner>/<repo> [--branch main]")
     root, error = ensure_clone(source)
     if error:
         return "REFUSED — " + error
@@ -863,7 +863,7 @@ def check_source() -> str:
     lines = [f"behind origin/{branch} by {distance} commit(s)"]
     if profiles:
         lines.append(f"  profiles touched: {', '.join(profiles)}")
-    lines.append("  read it: hermes-profiles show <profile>   ·   apply it: hermes-profiles import --pull <profile>")
+    lines.append("  read it: htshare show <profile>   ·   apply it: htshare import --pull <profile>")
     return "\n".join(lines)
 
 
@@ -877,7 +877,7 @@ def listing(local_only: bool = False) -> str:
     source = load_source()
     if not source.get("url"):
         lines = ["no source declared — export works with directories until you set one",
-                 "  set it: hermes-profiles source <git-url> [--branch main]",
+                 "  set it: htshare source <git-url> [--branch main]",
                  f"this machine: {', '.join(mine) or '(no profiles)'}"]
         return "\n".join(lines)
     root, error = ensure_clone(source)
@@ -903,7 +903,7 @@ def listing(local_only: bool = False) -> str:
     width = max(len(profile) for _, profile, _ in rows)
     body = [f"{group:10s} {profile:{width}s}  {state}" for group, profile, state in rows]
     body.append(f"\n{len(rows)} profile(s) · source {source['url']} · clone {root}")
-    body.append("  is the clone behind? hermes-profiles check")
+    body.append("  is the clone behind? htshare check")
     return "\n".join(body)
 
 
@@ -913,7 +913,7 @@ def show_profile(name: str) -> str:
         near = difflib.get_close_matches(name, local_profiles(), n=1)
         hint = f" — did you mean '{near[0]}'?" if near else ""
         return say(f"no profile called '{name}' in {profiles_dir()}{hint}",
-                   "see what this machine has: hermes-profiles --local")
+                   "see what this machine has: htshare --local")
 
     source = load_source()
     group, target, state = "", home, ""
@@ -940,10 +940,10 @@ def show_profile(name: str) -> str:
             detail = ", ".join(sorted(p.name for p in path.iterdir() if not skip_memory(p.name)))
         else:
             detail = f"{len(fingerprint(home, [entry]))} file(s)"
-        carrier = "tools: hermes-profiles import" if entry == MEMORIES else "hermes profile install/update"
+        carrier = "tools: htshare import" if entry == MEMORIES else "hermes profile install/update"
         lines.append(f"  {entry:16s} {detail:34s} {carrier}")
-    lines.append(f"\n  export some of it: hermes-profiles export {name} --only memories")
-    lines.append(f"  export all but one: hermes-profiles export {name} --without skills")
+    lines.append(f"\n  export some of it: htshare export {name} --only memories")
+    lines.append(f"  export all but one: htshare export {name} --without skills")
     return "\n".join(lines)
 
 
@@ -952,7 +952,7 @@ def cmd_source(parts: list[str]) -> str:
         source = load_source()
         if not source.get("url"):
             return say("no source declared",
-                       "set it: hermes-profiles source https://github.com/<owner>/<repo> [--branch main]",
+                       "set it: htshare source https://github.com/<owner>/<repo> [--branch main]",
                        "<owner> is your user or an organization — https, ssh://, git@ and file:// work",
                        f"file: {source_path()}")
         variable = str(source.get("token_env") or "")
@@ -970,8 +970,8 @@ def cmd_source(parts: list[str]) -> str:
             f"source: {source['url']} · branch {source.get('branch') or DEFAULT_BRANCH}",
             f"  auth:  {auth}",
             f"  clone: {directory} ({'cloned' if cloned else 'cloned on first use'})",
-            f"  export: hermes-profiles export <profile> --push  (needs write)",
-            f"  import: hermes-profiles import --pull <profile>  (needs read)",
+            f"  export: htshare export <profile> --push  (needs write)",
+            f"  import: htshare import --pull <profile>  (needs read)",
         ])
     value = parts[1]
     if value in {"off", "none", "-"}:
@@ -1008,7 +1008,7 @@ def cmd_source(parts: list[str]) -> str:
 
 def cmd_export(parts: list[str]) -> str:
     if len(parts) < 2:
-        return wrong("export", "which profile? hermes-profiles export <profile> [--to <dir> | --push]")
+        return wrong("export", "which profile? htshare export <profile> [--to <dir> | --push]")
     name = parts[1]
     group, problem = flag_value(parts, "--group")
     if problem:
@@ -1026,7 +1026,7 @@ def cmd_export(parts: list[str]) -> str:
     dry = "--dry-run" in parts
     if not push and not to and not dry:
         return wrong("export", "where? give --to <dir>, or declare a source with "
-                               "hermes-profiles source <url> and use --push")
+                               "htshare source <url> and use --push")
     return export_profile(name, group, [p.strip() for p in only.split(",") if p.strip()],
                           [p.strip() for p in without.split(",") if p.strip()],
                           to, push, dry)
@@ -1034,8 +1034,8 @@ def cmd_export(parts: list[str]) -> str:
 
 def cmd_import(parts: list[str]) -> str:
     if len(parts) < 2:
-        return wrong("import", "from where? hermes-profiles import <dir> [--as <name>]  ·  "
-                               "hermes-profiles import --pull <profile>")
+        return wrong("import", "from where? htshare import <dir> [--as <name>]  ·  "
+                               "htshare import --pull <profile>")
     as_name, problem = flag_value(parts, "--as")
     if problem:
         return wrong("import", problem + " — e.g. --as gsd-phase-executor")
@@ -1050,8 +1050,9 @@ def cmd_import(parts: list[str]) -> str:
 # ---------------------------------------------------------------- the tool itself
 
 
-TOOL = "hermes-profiles"
-TOOL_REPO = "https://github.com/i-already-did-this-shit/hermes-profiles-plugin"
+TOOL = "htshare"
+PRODUCT = "hermes-teamshare"
+TOOL_REPO = "https://github.com/i-already-did-this-shit/hermes-teamshare"
 
 
 def bin_dir() -> Path:
@@ -1076,7 +1077,7 @@ def on_path(directory: Path) -> bool:
 
 def tool_checkout() -> Path:
     """This tool's own git checkout, which is what `update` pulls."""
-    return data_home() / f"{TOOL}-tool"
+    return data_home() / f"{PRODUCT}-tool"
 
 
 def self_install(directory: Path) -> tuple[bool, str]:
@@ -1108,7 +1109,7 @@ def refresh_self() -> str:
     if not source.is_file():
         return "self: no checkout to refresh from"
     if not destination.exists():
-        return "self: not installed — hermes-profiles install"
+        return "self: not installed — htshare install"
     try:
         if source.read_bytes() == destination.read_bytes():
             return "self: current"
@@ -1123,7 +1124,7 @@ def update_tool() -> tuple[str, int]:
     checkout = tool_checkout()
     if not (checkout / ".git").is_dir():
         return (f"no checkout at {checkout}\n"
-                f"  create it once: hermes-profiles install --source <git-url>\n"
+                f"  create it once: htshare install --source <git-url>\n"
                 f"  (that also keeps this tool updatable)", 1)
     before = run_git(["rev-parse", "--short", "HEAD"], checkout)[1].strip()
     code, pull_out = run_git(["pull", "--ff-only"], checkout)
@@ -1152,7 +1153,7 @@ def doctor() -> tuple[str, int]:
         root, clone_error = ensure_clone(source)
     mine = local_profiles()
 
-    print("hermes-profiles doctor — this machine")
+    print(f"{PRODUCT} doctor — this machine")
     print()
     print(f"  hermes       {binary or 'NOT FOUND — set HERMES_BIN or fix PATH'}")
     if not binary:
@@ -1172,7 +1173,7 @@ def doctor() -> tuple[str, int]:
     if not source.get("url"):
         print()
         print("  source       none declared — export/import work with directories only")
-        print("  declare it   hermes-profiles source <git-url> [--branch main]")
+        print("  declare it   htshare source <git-url> [--branch main]")
         return "", (1 if problems else 0)
 
     rows: list[tuple[str, str]] = []
@@ -1218,7 +1219,7 @@ def doctor() -> tuple[str, int]:
     print()
     print(f"  {len(rows)} in the source · {len(mine)} here · {problems} with something to fix")
     if problems:
-        print("  fix: hermes-profiles import --pull <name>   ·   hermes-profiles source <url>")
+        print("  fix: htshare import --pull <name>   ·   htshare source <url>")
     return "", (1 if problems else 0)
 
 
@@ -1251,8 +1252,8 @@ def install(source_url: str, branch: str, token_env: str, token: str, wanted: st
     if not source.get("url"):
         lines += ["",
                   "  no source declared, and --source was not given.",
-                  "  declare one: hermes-profiles install --source <git-url> [--branch main]",
-                  "  or just:     hermes-profiles source <git-url>"]
+                  "  declare one: htshare install --source <git-url> [--branch main]",
+                  "  or just:     htshare source <git-url>"]
         return "\n".join(lines), 2
 
     root, error = ensure_clone(source)
@@ -1302,7 +1303,7 @@ def install(source_url: str, branch: str, token_env: str, token: str, wanted: st
     lines.append("")
     lines.append(f"  {len(names) - failed} of {len(names)} imported"
                  + (f" · {failed} refused" if failed else ""))
-    lines.append("  verify: hermes-profiles doctor")
+    lines.append("  verify: htshare doctor")
     return "\n".join(lines), (1 if failed else 0)
 
 
@@ -1337,7 +1338,7 @@ def dispatch(argv: list[str]) -> tuple[str, int]:
         return text, (1 if text.startswith("REFUSED") else 0)
     if verb == "show":
         if not rest:
-            return wrong("show", "which profile? hermes-profiles show <profile>"), 2
+            return wrong("show", "which profile? htshare show <profile>"), 2
         return show_profile(rest[0]), 0
     if verb == "source":
         return cmd_source(parts), 0

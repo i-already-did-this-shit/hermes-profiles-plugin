@@ -16,7 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 from importlib.machinery import SourceFileLoader
 spec = importlib.util.spec_from_loader(
-    "hermes_profiles", SourceFileLoader("hermes_profiles", str(ROOT / "bin" / "hermes-profiles")))
+    "hermes_profiles", SourceFileLoader("hermes_profiles", str(ROOT / "bin" / "htshare")))
 profiles = importlib.util.module_from_spec(spec)
 sys.modules["hermes_profiles"] = profiles
 spec.loader.exec_module(profiles)
@@ -253,7 +253,7 @@ class ProfilesTest(unittest.TestCase):
 
     def test_help_documents_the_shape(self):
         said = run("help")
-        self.assertIn("hermes-profiles export", said)
+        self.assertIn("htshare export", said)
         self.assertIn("needs read", said)
 
 
@@ -471,8 +471,8 @@ class ProfilesTest(unittest.TestCase):
         target = self.home / "bins"
         ok, detail = profiles.self_install(target)
         self.assertTrue(ok, detail)
-        self.assertTrue((target / "hermes-profiles").is_file())
-        self.assertTrue(os.access(target / "hermes-profiles", os.X_OK))
+        self.assertTrue((target / "htshare").is_file())
+        self.assertTrue(os.access(target / "htshare", os.X_OK))
 
 if __name__ == "__main__":
     unittest.main()
